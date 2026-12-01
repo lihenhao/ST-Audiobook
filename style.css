@@ -1,0 +1,400 @@
+/* ST-Audiobook. Every selector is prefixed with stab- so nothing leaks into SillyTavern's own UI. */
+
+.stab-fab[hidden],
+.stab-panel[hidden],
+.stab-panel [hidden],
+.stab-drawer-content [hidden] {
+    display: none !important;
+}
+
+.stab-fab {
+    position: fixed;
+    z-index: 3004;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+    background: var(--SmartThemeBlurTintColor, rgba(30, 30, 30, 0.85));
+    color: var(--SmartThemeBodyColor, #ddd);
+    box-shadow: 0 2px 8px var(--SmartThemeShadowColor, rgba(0, 0, 0, 0.4));
+    font-size: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0.75;
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: opacity 0.15s, transform 0.15s;
+}
+
+.stab-fab:hover,
+.stab-fab.stab-active,
+.stab-fab.stab-dragging {
+    opacity: 1;
+}
+
+.stab-fab.stab-dragging {
+    transform: scale(1.1);
+    transition: none;
+}
+
+.stab-fab.stab-active {
+    color: var(--SmartThemeQuoteColor, #e0a050);
+}
+
+/* SillyTavern puts a transform on <html>, which makes <html> (height 0) the containing block of
+   fixed elements. Anchoring with `bottom` would therefore pin the panel above the screen, so the
+   panel is placed with `top` at the bottom of the viewport and lifted by its own height. */
+.stab-panel {
+    position: fixed;
+    z-index: 3004;
+    left: 0;
+    right: 0;
+    top: 100vh;
+    top: 100dvh;
+    transform: translateY(-100%);
+    max-height: 78vh;
+    max-height: 78dvh;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+    border-bottom: none;
+    border-radius: 14px 14px 0 0;
+    background: var(--SmartThemeBlurTintColor, rgba(30, 30, 30, 0.95));
+    backdrop-filter: blur(calc(var(--blurStrength, 10) * 1px));
+    -webkit-backdrop-filter: blur(calc(var(--blurStrength, 10) * 1px));
+    color: var(--SmartThemeBodyColor, #ddd);
+    box-shadow: 0 -4px 16px var(--SmartThemeShadowColor, rgba(0, 0, 0, 0.5));
+    font-size: var(--mainFontSize, 15px);
+    padding-bottom: env(safe-area-inset-bottom, 0);
+}
+
+@media (min-width: 701px) {
+    .stab-panel {
+        left: auto;
+        right: 60px;
+        top: calc(100vh - 90px);
+        top: calc(100dvh - 90px);
+        width: 400px;
+        max-height: 75vh;
+        border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+        border-radius: 12px;
+        padding-bottom: 0;
+    }
+
+    .stab-panel.stab-left {
+        left: 60px;
+        right: auto;
+    }
+}
+
+.stab-head {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px 4px 8px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
+    flex-shrink: 0;
+}
+
+.stab-title {
+    flex: 1;
+    font-weight: bold;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-left: 4px;
+}
+
+.stab-body {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: 8px 12px 16px;
+}
+
+.stab-view {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.stab-icon-btn {
+    flex-shrink: 0;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    font-size: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.stab-icon-btn:hover {
+    background: rgba(127, 127, 127, 0.15);
+}
+
+.stab-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 40px;
+    margin: 0;
+    padding: 4px 12px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.stab-btn.stab-primary {
+    min-width: 96px;
+}
+
+.stab-btn.stab-quiet {
+    opacity: 0.8;
+}
+
+.stab-loading > i {
+    animation: stab-spin 1s linear infinite;
+}
+
+/* While something plays or synthesizes, its button shows a stop glyph (Font Awesome fa-stop). */
+.stab-busy > i::before {
+    content: "\f04d";
+}
+
+@keyframes stab-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+.stab-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.stab-row > .stab-input,
+.stab-row > .stab-select,
+.stab-row > .stab-range {
+    flex: 1;
+    min-width: 0;
+}
+
+.stab-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.stab-field-label {
+    font-weight: 600;
+    font-size: 0.95em;
+}
+
+.stab-input,
+.stab-select,
+.stab-textarea {
+    width: 100%;
+    min-height: 40px;
+    margin: 0;
+    box-sizing: border-box;
+}
+
+.stab-textarea {
+    resize: vertical;
+}
+
+/* Masked like SillyTavern's own key fields: a text input, so browsers do not offer to save it as a password. */
+.stab-secret {
+    -webkit-text-security: disc;
+}
+
+.stab-range-value {
+    min-width: 3em;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.stab-hint {
+    opacity: 0.7;
+    line-height: 1.4;
+}
+
+.stab-status {
+    display: block;
+    min-height: 0;
+    line-height: 1.4;
+    opacity: 0.85;
+}
+
+.stab-status:empty {
+    display: none;
+}
+
+.stab-status.stab-error {
+    color: var(--warning, #ff8a80);
+    opacity: 1;
+}
+
+.stab-status.stab-ok {
+    color: var(--okGreen, #81c784);
+    opacity: 1;
+}
+
+.stab-card {
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
+    border-radius: 10px;
+    padding: 0 10px;
+    background: rgba(127, 127, 127, 0.06);
+}
+
+.stab-card[open] {
+    padding-bottom: 10px;
+}
+
+.stab-card > summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    cursor: pointer;
+    list-style: none;
+    font-weight: bold;
+}
+
+.stab-card > summary::-webkit-details-marker {
+    display: none;
+}
+
+.stab-card > summary::before {
+    content: "\25B8";
+    transition: transform 0.15s;
+}
+
+.stab-card[open] > summary::before {
+    transform: rotate(90deg);
+}
+
+.stab-card > .stab-field + .stab-field,
+.stab-card > .stab-field + .stab-preview {
+    margin-top: 10px;
+}
+
+.stab-card-title {
+    flex: 1;
+}
+
+.stab-badge {
+    font-size: 0.8em;
+    font-weight: normal;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: rgba(127, 127, 127, 0.2);
+}
+
+.stab-badge.stab-ok {
+    background: rgba(129, 199, 132, 0.25);
+}
+
+.stab-preview {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+}
+
+.stab-segs {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.stab-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 40px;
+    padding: 0 12px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+    border-radius: 20px;
+    cursor: pointer;
+}
+
+.stab-seg:has(input:checked) {
+    border-color: var(--SmartThemeQuoteColor, #e0a050);
+}
+
+.stab-tabs {
+    display: flex;
+    gap: 6px;
+}
+
+.stab-tab {
+    flex: 1;
+    opacity: 0.7;
+}
+
+.stab-tab.stab-on {
+    opacity: 1;
+    border-color: var(--SmartThemeQuoteColor, #e0a050);
+}
+
+.stab-voice-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.stab-voice {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: rgba(127, 127, 127, 0.08);
+}
+
+.stab-voice-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.stab-voice-title {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.stab-voice-main .stab-hint {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.stab-drawer-content {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.stab-drawer-content .stab-row {
+    flex-wrap: wrap;
+}

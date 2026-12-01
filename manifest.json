@@ -1,0 +1,13 @@
+{
+    "display_name": "有声书 ST-Audiobook",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "lihenhao",
+    "version": "0.1.0",
+    "homePage": "https://github.com/lihenhao/ST-Audiobook",
+    "auto_update": true,
+    "minimum_client_version": "1.19.0"
+}
