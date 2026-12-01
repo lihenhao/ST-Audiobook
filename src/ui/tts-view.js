@@ -59,9 +59,12 @@ function transportField(cfg) {
 }
 
 /** Key row: the saved key is never shown again, only its last four characters. */
-function keyField(slot, placeholder, verify) {
+function keyField(slot, placeholder, verify, onChange) {
     const status = h('small', { class: 'stab-status' });
-    const showSaved = () => setStatus(status, getKey(slot) ? `已保存 ${maskKey(getKey(slot))}` : '还没有保存 Key');
+    const showSaved = () => {
+        setStatus(status, getKey(slot) ? `已保存 ${maskKey(getKey(slot))}` : '还没有保存 Key');
+        onChange?.();
+    };
     showSaved();
     const box = h('input', { type: 'text', class: 'text_pole stab-input masked-secret stab-secret', placeholder, autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
     const save = button('保存', {
@@ -141,7 +144,13 @@ function card(title, badge, open, ...content) {
 }
 
 function badgeFor(slot) {
-    return h('span', { class: `stab-badge ${getKey(slot) ? 'stab-ok' : ''}` }, getKey(slot) ? '已填 Key' : '未填 Key');
+    const el = h('span', { class: 'stab-badge' });
+    const paint = () => {
+        el.textContent = getKey(slot) ? '已填 Key' : '未填 Key';
+        el.classList.toggle('stab-ok', !!getKey(slot));
+    };
+    paint();
+    return { el, paint };
 }
 
 function voiceLabel(v) {
@@ -334,8 +343,9 @@ function fishCard() {
     }, icon('fa-rotate'));
 
     describeVoice();
-    return card('Fish Audio', badgeFor('fish'), getSettings().tts.active === 'fish',
-        keyField('fish', '粘贴 Fish Audio 的 API Key', key => listMyVoices(cfg, key)),
+    const badge = badgeFor('fish');
+    return card('Fish Audio', badge.el, getSettings().tts.active === 'fish',
+        keyField('fish', '粘贴 Fish Audio 的 API Key', key => listMyVoices(cfg, key), badge.paint),
         field('模型', h('div', null, h('div', { class: 'stab-row' }, modelSel, refreshModels), modelStatus), '「S2.1 Pro Free」免费，账户没有余额时用它。'),
         field('音色', h('div', null,
             h('div', { class: 'stab-row' }, voiceBox, button('选择', { onclick: () => {
@@ -429,9 +439,10 @@ function openAiCard() {
         }
     });
 
-    return card('OpenAI 兼容', badgeFor('openai'), getSettings().tts.active === 'openai',
+    const badge = badgeFor('openai');
+    return card('OpenAI 兼容', badge.el, getSettings().tts.active === 'openai',
         field('接口地址', h('div', null, base, baseHint)),
-        keyField('openai', '粘贴 Key（Latent 的 Key 以 lat_tk_ 开头）', key => checkOpenAiKey(cfg, key)),
+        keyField('openai', '粘贴 Key（Latent 的 Key 以 lat_tk_ 开头）', key => checkOpenAiKey(cfg, key), badge.paint),
         field('模型', h('div', null, h('div', { class: 'stab-row' }, model, refreshModels), modelList, modelStatus)),
         field('音色', h('div', null, h('div', { class: 'stab-row' }, voice, refreshVoices), voiceList, voiceStatus)),
         speedField(cfg),

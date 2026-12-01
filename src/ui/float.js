@@ -45,11 +45,13 @@ function makeFab() {
     fab = h('button', { type: 'button', id: 'stab-fab', class: 'stab-fab', title: '有声书', 'aria-label': '打开有声书面板' }, icon('fa-headphones'));
     let start = null;
     let dragging = false;
+    let dragged = false;
 
     fab.addEventListener('pointerdown', e => {
         if (e.button !== 0) return;
         start = { x: e.clientX, y: e.clientY, id: e.pointerId };
         dragging = false;
+        dragged = false;
         fab.setPointerCapture(e.pointerId);
     });
     fab.addEventListener('pointermove', e => {
@@ -65,10 +67,8 @@ function makeFab() {
         if (!start || e.pointerId !== start.id) return;
         start = null;
         fab.classList.remove('stab-dragging');
-        if (!dragging) {
-            if (e.type === 'pointerup') togglePanel();
-            return;
-        }
+        if (!dragging) return;
+        dragged = true;
         const s = getSettings().floatButton;
         s.side = e.clientX < window.innerWidth / 2 ? 'left' : 'right';
         s.y = clamp((e.clientY - FAB_SIZE / 2) / window.innerHeight, 0, 1);
@@ -77,11 +77,14 @@ function makeFab() {
     };
     fab.addEventListener('pointerup', end);
     fab.addEventListener('pointercancel', end);
-    fab.addEventListener('keydown', e => {
-        if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            togglePanel();
+    // Toggle on click, not pointerup: a tap's click arrives after pointerup and would land on
+    // whatever the panel just put under the finger.
+    fab.addEventListener('click', () => {
+        if (dragged) {
+            dragged = false;
+            return;
         }
+        togglePanel();
     });
     document.body.append(fab);
 }
