@@ -18,7 +18,7 @@ SillyTavern（酒馆）扩展：用 Fish Audio 或 OpenAI 兼容的语音服务�
 
 需要酒馆 1.19.0 或更新的版本。
 
-安装和更新时，是 Termux 里的酒馆去连 GitHub，不是浏览器去连。所以 VPN 要能管到 Termux：用全局模式，或者在 VPN 的「分应用代理」里勾上 Termux。
+安装和更新时，是 Termux 里的酒馆去连 GitHub，不是 Chrome 去连，所以 VPN 对 Termux 也要生效。大多数 VPN 默认对所有应用生效；如果你在 VPN 里设置过「分应用代理」，要把 Termux 勾上。
 
 ## 更新
 
@@ -59,6 +59,7 @@ SillyTavern（酒馆）扩展：用 Fish Audio 或 OpenAI 兼容的语音服务�
 
 | 看到的提示 | 怎么办 |
 |---|---|
+| 安装时提示「扩展程序安装失败 Internal Server Error」 | 多半是 Termux 连不上 GitHub。确认 VPN 开着、对 Termux 也生效，再装一次。 |
 | 连不上 Fish Audio | 手机开 VPN 再试。 |
 | Key 不对或已失效 | 回网站重新复制 Key，注意别多复制空格。 |
 | Latent：Key 无效或已过期 | Latent 的 Key 30 天过期，登录一次 Latent 网站就会续期。 |
