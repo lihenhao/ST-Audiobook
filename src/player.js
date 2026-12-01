@@ -2,6 +2,7 @@
 let audio = null;
 let objectUrl = null;
 let finish = null;
+let silence = null;
 
 function element() {
     if (!audio) {
@@ -18,6 +19,40 @@ function release() {
     }
 }
 
+/** 0.1 s of 8-bit silence, played inside a tap so later plays that start after a wait are allowed. */
+function silentWav() {
+    const n = 800;
+    const b = new Uint8Array(44 + n);
+    const v = new DataView(b.buffer);
+    const put = (o, s) => [...s].forEach((c, i) => { b[o + i] = c.charCodeAt(0); });
+    put(0, 'RIFF');
+    v.setUint32(4, 36 + n, true);
+    put(8, 'WAVE');
+    put(12, 'fmt ');
+    v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true);
+    v.setUint16(22, 1, true);
+    v.setUint32(24, 8000, true);
+    v.setUint32(28, 8000, true);
+    v.setUint16(32, 1, true);
+    v.setUint16(34, 8, true);
+    put(36, 'data');
+    v.setUint32(40, n, true);
+    b.fill(128, 44);
+    return new Blob([b], { type: 'audio/wav' });
+}
+
+/** Call synchronously from a tap handler before any await. Does nothing while audio is playing. */
+export function unlock() {
+    if (finish) return;
+    silence ??= silentWav();
+    const a = element();
+    release();
+    objectUrl = URL.createObjectURL(silence);
+    a.src = objectUrl;
+    a.play().catch(() => {});
+}
+
 /**
  * Plays a Blob or a URL. Resolves with 'ended' or 'stopped'.
  * @param {Blob|string} source
@@ -32,7 +67,10 @@ export function play(source) {
         a.src = source;
     }
     return new Promise((resolve, reject) => {
+        let settled = false;
         const done = (fn, value) => {
+            if (settled) return;
+            settled = true;
             a.onended = null;
             a.onerror = null;
             finish = null;
@@ -59,6 +97,18 @@ export function stop() {
     finish?.();
 }
 
+export function pause() {
+    if (audio && finish) audio.pause();
+}
+
+export function resume() {
+    if (audio && finish && audio.paused) audio.play().catch(() => {});
+}
+
 export function isPlaying() {
     return finish !== null;
+}
+
+export function isPaused() {
+    return finish !== null && !!audio?.paused;
 }

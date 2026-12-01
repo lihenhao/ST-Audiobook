@@ -2,7 +2,7 @@
 // chat files or the ST server.
 import { cleanKey } from './util.js';
 
-const SLOTS = ['fish', 'openai'];
+const SLOTS = ['fish', 'openai', 'side'];
 const cache = new Map();
 let store = null;
 
@@ -30,10 +30,16 @@ export function allKeys() {
     return [...cache.values()].filter(Boolean);
 }
 
-export async function setKey(slot, value) {
+const writes = new Map();
+
+export function setKey(slot, value) {
     const key = cleanKey(value);
-    if (key) await db().setItem(slot, key);
-    else await db().removeItem(slot);
-    cache.set(slot, key);
-    return key;
+    const write = (writes.get(slot) ?? Promise.resolve()).catch(() => {}).then(async () => {
+        if (key) await db().setItem(slot, key);
+        else await db().removeItem(slot);
+        cache.set(slot, key);
+        return key;
+    });
+    writes.set(slot, write);
+    return write.finally(() => { if (writes.get(slot) === write) writes.delete(slot); });
 }

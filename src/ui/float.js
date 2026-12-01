@@ -45,43 +45,62 @@ function makeFab() {
     fab = h('button', { type: 'button', id: 'stab-fab', class: 'stab-fab', title: '有声书', 'aria-label': '打开有声书面板' }, icon('fa-headphones'));
     let start = null;
     let dragging = false;
-    let dragged = false;
+    let suppressClick = false;
+    let frame = 0;
+    let dx = 0;
+    let dy = 0;
 
     fab.addEventListener('pointerdown', e => {
-        if (e.button !== 0) return;
-        start = { x: e.clientX, y: e.clientY, id: e.pointerId };
+        if (!e.isPrimary || e.button !== 0) return;
+        const rect = fab.getBoundingClientRect();
+        start = { x: e.clientX, y: e.clientY, id: e.pointerId, left: rect.left, top: rect.top };
         dragging = false;
-        dragged = false;
+        suppressClick = false;
         fab.setPointerCapture(e.pointerId);
     });
-    fab.addEventListener('pointermove', e => {
+    const move = e => {
         if (!start || e.pointerId !== start.id) return;
-        if (!dragging && Math.hypot(e.clientX - start.x, e.clientY - start.y) < DRAG_THRESHOLD) return;
-        dragging = true;
-        fab.classList.add('stab-dragging');
-        fab.style.left = `${clamp(e.clientX - FAB_SIZE / 2, 0, window.innerWidth - FAB_SIZE)}px`;
-        fab.style.right = 'auto';
-        fab.style.top = `${clamp(e.clientY - FAB_SIZE / 2, 0, window.innerHeight - FAB_SIZE)}px`;
-    });
+        const x = e.clientX - start.x;
+        const y = e.clientY - start.y;
+        if (!dragging) {
+            if (x * x + y * y < DRAG_THRESHOLD ** 2) return;
+            dragging = true;
+            fab.classList.add('stab-dragging');
+        }
+        dx = clamp(start.left + x, 0, window.innerWidth - FAB_SIZE) - start.left;
+        dy = clamp(start.top + y, 0, window.innerHeight - FAB_SIZE) - start.top;
+        if (!frame) frame = requestAnimationFrame(() => {
+            frame = 0;
+            fab.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+        });
+    };
+    fab.addEventListener('pointermove', move);
     const end = e => {
         if (!start || e.pointerId !== start.id) return;
+        if (e.type === 'pointerup') move(e);
+        const origin = start;
         start = null;
+        cancelAnimationFrame(frame);
+        frame = 0;
+        fab.style.transform = '';
         fab.classList.remove('stab-dragging');
         if (!dragging) return;
-        dragged = true;
-        const s = getSettings().floatButton;
-        s.side = e.clientX < window.innerWidth / 2 ? 'left' : 'right';
-        s.y = clamp((e.clientY - FAB_SIZE / 2) / window.innerHeight, 0, 1);
-        saveSettings();
+        dragging = false;
+        suppressClick = true;
+        if (e.type === 'pointerup') {
+            const s = getSettings().floatButton;
+            s.side = origin.left + dx + FAB_SIZE / 2 < window.innerWidth / 2 ? 'left' : 'right';
+            s.y = clamp((origin.top + dy) / window.innerHeight, 0, 1);
+            saveSettings();
+        }
         placeFab();
     };
     fab.addEventListener('pointerup', end);
     fab.addEventListener('pointercancel', end);
-    // Toggle on click, not pointerup: a tap's click arrives after pointerup and would land on
-    // whatever the panel just put under the finger.
-    fab.addEventListener('click', () => {
-        if (dragged) {
-            dragged = false;
+    fab.addEventListener('lostpointercapture', end);
+    fab.addEventListener('click', e => {
+        if (suppressClick && e.detail) {
+            suppressClick = false;
             return;
         }
         togglePanel();

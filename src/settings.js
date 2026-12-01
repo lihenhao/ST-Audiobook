@@ -4,7 +4,7 @@ import { ctx, SETTINGS_KEY } from './util.js';
 export const DEFAULT_PREVIEW_TEXT = '你好，这是一段试听。Hello, this is a voice preview.';
 
 const DEFAULTS = Object.freeze({
-    version: 1,
+    version: 2,
     floatButton: { show: true, side: 'right', y: 0.62 },
     tts: {
         active: 'fish',
@@ -26,6 +26,29 @@ const DEFAULTS = Object.freeze({
             transport: 'direct',
         },
     },
+    /** Saved voices: { id, name, provider: 'fish'|'openai', voice, gender: 'm'|'f'|'' } */
+    voices: [],
+    defaultVoice: '',
+    voicesMigrated: false,
+    autoAssign: true,
+    reading: {
+        mode: 'audiobook',
+        autoplay: false,
+        thoughts: true,
+        translation: 'original',
+        skipTags: 'status, state, details',
+        onlyTags: '',
+    },
+    analysis: {
+        method: 'ai',
+        auto: true,
+        source: 'custom',
+        url: '',
+        model: '',
+        profileId: '',
+    },
+    /** One entry per character card ("c:<avatar>") or group ("g:<id>"). */
+    casts: {},
 });
 
 function isPlainObject(v) {
@@ -37,7 +60,7 @@ function fillDefaults(target, defaults) {
     const out = isPlainObject(target) ? target : {};
     for (const [k, v] of Object.entries(defaults)) {
         if (isPlainObject(v)) out[k] = fillDefaults(out[k], v);
-        else if (out[k] === undefined || typeof out[k] !== typeof v) out[k] = structuredClone(v);
+        else if (out[k] === undefined || typeof out[k] !== typeof v || Array.isArray(out[k]) !== Array.isArray(v)) out[k] = structuredClone(v);
     }
     return out;
 }
@@ -45,6 +68,7 @@ function fillDefaults(target, defaults) {
 export function initSettings() {
     const all = ctx().extensionSettings;
     all[SETTINGS_KEY] = fillDefaults(all[SETTINGS_KEY], DEFAULTS);
+    all[SETTINGS_KEY].version = DEFAULTS.version;
     return all[SETTINGS_KEY];
 }
 

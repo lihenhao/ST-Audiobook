@@ -28,7 +28,8 @@
     user-select: none;
     -webkit-user-select: none;
     -webkit-tap-highlight-color: transparent;
-    transition: opacity 0.15s, transform 0.15s;
+    transition: opacity 0.15s;
+    will-change: transform;
 }
 
 .stab-fab:hover,
@@ -38,7 +39,6 @@
 }
 
 .stab-fab.stab-dragging {
-    transform: scale(1.1);
     transition: none;
 }
 
@@ -163,19 +163,30 @@
     opacity: 0.8;
 }
 
-.stab-loading > i {
-    animation: stab-spin 1s linear infinite;
-}
-
 /* While something plays or synthesizes, its button shows a stop glyph (Font Awesome fa-stop). */
 .stab-busy > i::before {
     content: "\f04d";
 }
 
-@keyframes stab-spin {
-    to {
-        transform: rotate(360deg);
-    }
+.stab-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.stab-item {
+    display: grid;
+    gap: 6px;
+    padding: 10px;
+    overflow-wrap: anywhere;
+}
+
+.stab-lines-button {
+    min-width: 40px;
+    min-height: 40px;
+    display: inline-grid;
+    place-items: center;
 }
 
 .stab-row {
