@@ -3,6 +3,7 @@ let audio = null;
 let objectUrl = null;
 let finish = null;
 let silence = null;
+let playVersion = 0;
 
 function element() {
     if (!audio) {
@@ -57,10 +58,12 @@ export function unlock() {
  * Plays a Blob or a URL. Resolves with 'ended' or 'stopped'.
  * @param {Blob|string} source
  * @param {() => void} [onStart]
+ * @param {{ timeoutMs?: number }} [options]
  */
-export function play(source, onStart) {
+export function play(source, onStart, options = {}) {
     stop();
     const a = element();
+    const version = playVersion;
     if (source instanceof Blob) {
         objectUrl = URL.createObjectURL(source);
         a.src = objectUrl;
@@ -69,19 +72,39 @@ export function play(source, onStart) {
     }
     return new Promise((resolve, reject) => {
         let settled = false;
+        const timeoutMs = Math.max(0, Number(options.timeoutMs ?? 8000));
+        let watchdog;
+        let cancel;
         const done = (fn, value) => {
             if (settled) return;
             settled = true;
-            a.onended = null;
-            a.onerror = null;
-            finish = null;
+            clearTimeout(watchdog);
+            if (version === playVersion) {
+                a.onended = null;
+                a.onerror = null;
+                if (finish === cancel) finish = null;
+            }
             fn(value);
         };
-        finish = () => done(resolve, 'stopped');
+        cancel = () => done(resolve, 'stopped');
+        finish = cancel;
         a.onended = () => done(resolve, 'ended');
         a.onerror = () => done(reject, new Error('这段音频无法播放'));
-        a.play().then(() => { if (!settled) onStart?.(); }).catch(err => {
-            if (err?.name === 'AbortError') return;
+        watchdog = setTimeout(() => {
+            if (version !== playVersion || settled) return;
+            a.pause();
+            a.removeAttribute('src');
+            a.load();
+            release();
+            done(reject, new Error('播放没有响应，请再点一次播放'));
+        }, timeoutMs);
+        a.play().then(() => {
+            if (settled) return;
+            clearTimeout(watchdog);
+            watchdog = null;
+            onStart?.();
+        }).catch(err => {
+            if (err?.name === 'AbortError') { done(resolve, 'stopped'); return; }
             const msg = err?.name === 'NotAllowedError' ? '浏览器拦住了自动播放，请再点一次播放' : `播放失败：${err?.message ?? err}`;
             done(reject, new Error(msg));
         });
@@ -89,13 +112,18 @@ export function play(source, onStart) {
 }
 
 export function stop() {
+    playVersion++;
+    const cancel = finish;
+    finish = null;
     if (audio) {
+        audio.onended = null;
+        audio.onerror = null;
         audio.pause();
         audio.removeAttribute('src');
         audio.load();
     }
     release();
-    finish?.();
+    cancel?.();
 }
 
 export function pause() {

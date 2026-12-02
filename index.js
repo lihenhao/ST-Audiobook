@@ -17,7 +17,7 @@ import { installTapReading } from './src/ui/tap-reading.js';
 import { sideLabel, sideReady } from './src/analysis/side-model.js';
 import { ctx, toast } from './src/util.js';
 
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 
 function openView(factory) {
     const view = factory();
@@ -35,15 +35,17 @@ function buildHome() {
     const status = h('span', null);
     const recentHint = h('span', null);
     const side = settingLink('side', 'fa-plug', '副模型', status, buildAnalysisView);
-    const correction = settingLink('correction', 'fa-pen', '纠正刚听过的回复', recentHint, () => {
+    const correction = settingLink('correction', 'fa-pen', '纠正回复台词', recentHint, () => {
         const latest = recentPlayback();
-        return latest ? buildLinesView(latest.mesId, latest.sample) : { title: '纠正台词', el: h('p', null, '请先点回复旁的耳机播放。') };
+        const id = latest?.mesId ?? latestReplyId();
+        return id === null ? { title: '纠正台词', el: h('p', null, '当前没有可纠正的角色回复。') } : buildLinesView(id, latest?.sample);
     });
     function paint() {
         status.textContent = sideReady() ? `已配置 · ${sideLabel()}` : '未启用 AI 识别 · 点击配置';
         const recent = recentPlayback();
-        correction.disabled = !recent;
-        recentHint.textContent = recent ? `第 ${recent.mesId + 1} 条 · ${recent.sample}` : '先播放一条回复';
+        const latestId = latestReplyId();
+        correction.disabled = !recent && latestId === null;
+        recentHint.textContent = recent ? `第 ${recent.mesId + 1} 条 · ${recent.sample} · 长按回复耳机纠正` : latestId === null ? '长按回复旁的耳机可直接纠正' : `第 ${latestId + 1} 条 · 未播放也可纠正；长按回复耳机`;
     }
     paint();
     const off = readerBus.on('state', state => { if (state.state === 'playing') paint(); });
@@ -148,7 +150,7 @@ function installMessageButtons() {
     let lastActive;
     function paint(btn, state, id) {
         const busy = state.mesId === id && state.state !== 'idle';
-        const title = busy ? '停止朗读这条回复' : '朗读这条回复';
+        const title = busy ? '停止朗读这条回复' : '点按朗读；长按纠正这条回复的台词';
         btn.title = title;
         btn.setAttribute('aria-label', title);
         btn.setAttribute('aria-pressed', String(busy));
@@ -167,8 +169,46 @@ function installMessageButtons() {
         const bar = mes.querySelector('.mes_buttons');
         if (!bar) return;
         mes.classList.add('stab-has-lines');
-        const btn = h('button', { type: 'button', class: 'mes_button stab-lines-button' }, icon('fa-headphones'));
-        btn.addEventListener('click', () => {
+        const btn = h('button', { type: 'button', class: 'mes_button stab-lines-button', 'aria-label': '点按朗读；长按纠正这条回复的台词' }, icon('fa-headphones'));
+        let pressTimer;
+        let longPressed = false;
+        let correctionOpened = false;
+        let pressPoint;
+        const cancelPress = () => {
+            clearTimeout(pressTimer);
+            pressTimer = undefined;
+        };
+        const openCorrection = () => {
+            if (correctionOpened) return;
+            correctionOpened = true;
+            longPressed = true;
+            cancelPress();
+            const id = Number(mes.getAttribute('mesid'));
+            if (Number.isInteger(id)) openView(() => buildLinesView(id));
+        };
+        btn.addEventListener('pointerdown', event => {
+            if (event.button !== 0) return;
+            longPressed = false;
+            correctionOpened = false;
+            pressPoint = { x: event.clientX, y: event.clientY };
+            pressTimer = setTimeout(openCorrection, 550);
+        });
+        btn.addEventListener('pointermove', event => {
+            if (pressPoint && Math.hypot(event.clientX - pressPoint.x, event.clientY - pressPoint.y) > 12) cancelPress();
+        });
+        btn.addEventListener('pointerup', () => { cancelPress(); pressPoint = undefined; });
+        btn.addEventListener('pointercancel', () => { cancelPress(); pressPoint = undefined; });
+        btn.addEventListener('contextmenu', event => {
+            event.preventDefault();
+            openCorrection();
+        });
+        btn.addEventListener('click', event => {
+            if (longPressed) {
+                longPressed = false;
+                correctionOpened = false;
+                event.preventDefault();
+                return;
+            }
             const id = Number(mes.getAttribute('mesid'));
             const entry = ctx().chat?.[id];
             if (entry) buttons.set(entry, btn);

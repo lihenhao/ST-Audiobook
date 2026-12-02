@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ensureAnalysis } from '../src/analysis/engine.js';
 import { addChar, getCast, updateChar } from '../src/cast.js';
-import { clearRecentPlayback, discardStalePlayback, isReading, readMessage, recentPlayback, stopReading, toggleReplyReading } from '../src/reader.js';
+import { clearRecentPlayback, describeNoClips, discardStalePlayback, isReading, readMessage, recentPlayback, stopReading, toggleReplyReading } from '../src/reader.js';
 import { initSettings } from '../src/settings.js';
 
 const stores = new Map();
@@ -103,6 +103,20 @@ test('tapping again stops preparation before a clip plays', async () => {
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(recentPlayback(), null);
     stopReading();
+});
+
+test('diagnoses empty playback with a correction path', () => {
+    const cast = getCast();
+    const reading = { mode: 'dialogue', thoughts: true };
+    const narration = [{ n: 1, type: 'N', speaker: null, from: 'ai' }];
+    const lines = [
+        ...narration,
+        { n: 2, type: 'D', speaker: '主角', from: 'ai' },
+    ];
+    assert.match(describeNoClips({ lines: narration, reading, cast }), /没有识别到对白/);
+    assert.match(describeNoClips({ lines, reading, cast, speaker: '路人' }), /长按回复旁的耳机/);
+    assert.match(describeNoClips({ lines: [], reading, cast }), /正文过滤/);
+    assert.match(describeNoClips({ lines, reading: { mode: 'dialogue', thoughts: true }, cast, lineNumber: 1 }), /旁白/);
 });
 
 test('review requests a fresh judgment even while initial labeling is active', async () => {

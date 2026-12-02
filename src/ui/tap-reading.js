@@ -2,6 +2,7 @@ import { isCurrent, segFor, snapshot } from '../analysis/engine.js';
 import { readMessage } from '../reader.js';
 import { getSettings } from '../settings.js';
 import { locateReading } from '../text/tap-position.js';
+import { toast } from '../util.js';
 
 const INTERACTIVE = 'a, button, input, textarea, select, summary, [contenteditable], [role="button"], .mes_reasoning_details, pre, code';
 const BLOCK = 'p, li, blockquote, td, th, h1, h2, h3, h4, h5, h6, div';
@@ -49,11 +50,22 @@ export function installTapReading(chat) {
         const snap = snapshot(Number(mes.getAttribute('mesid')));
         if (!snap) return;
         const point = atPoint(e);
-        if (!point || !body.contains(point.node)) return;
+        if (!point || !body.contains(point.node)) {
+            toast('info', '没有定位到这句原文。请点文字本身，或使用回复旁的耳机播放。');
+            return;
+        }
         const block = point.node.parentElement?.closest(BLOCK);
         const full = textAt(body, point.node, point.offset);
         const local = block && body.contains(block) && block !== body ? textAt(block, point.node, point.offset) : full;
         const hit = locateReading(snap.text, snap.opts, segFor(snap).units, { block: local.text, at: local.at, full: full.text, fullAt: full.at });
-        if (hit && isCurrent(snap)) void readMessage(snap.mesId, { ...hit, mode: 'audiobook' });
+        if (!hit) {
+            toast('info', '这句原文无法安全匹配。可能被正文过滤或美化插件改写，请使用回复旁的耳机播放。');
+            return;
+        }
+        if (!isCurrent(snap)) {
+            toast('info', '这条回复刚刚发生变化，请重新点选。');
+            return;
+        }
+        void readMessage(snap.mesId, { ...hit, mode: 'audiobook' });
     });
 }

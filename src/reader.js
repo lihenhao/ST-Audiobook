@@ -31,6 +31,45 @@ function shouldRead(line, settings) {
     return line.type !== 'T' || settings.thoughts;
 }
 
+function roleForLine(cast, item) {
+    return ['N', 'Q'].includes(item.type) ? { kind: 'narrator', label: '旁白' } : resolveSpeaker(cast, item.speaker);
+}
+
+function matchesSpeaker(cast, item, speaker) {
+    if (!speaker || item.from === 'rules') return !speaker;
+    const role = roleForLine(cast, item);
+    if (isUserName(speaker)) return role.kind === 'user';
+    const selected = findChar(cast, speaker);
+    return !!selected && role.kind === 'char' && role.name === selected.name;
+}
+
+/** Explains why a requested reply or line produced no audio, without changing speaker ownership. */
+export function describeNoClips({ lines = [], reading, speaker = '', cast, lineNumber = null } = {}) {
+    if (!lines.length) return '这条回复没有可读正文，可能整段被“正文过滤”剔除了。请打开“正文过滤”检查标签或标记。';
+    const target = lineNumber == null ? null : lines.find(item => item.n === lineNumber);
+    if (lineNumber != null && !target) return '这句可能已被正文过滤，无法安全朗读。请长按这条回复旁的耳机打开台词纠正。';
+    if (target && !shouldRead(target, reading)) {
+        const kind = target.type === 'T' ? '角色心声' : target.type === 'S' ? '跳过内容' : '旁白或引用';
+        return `这句被识别为“${kind}”，当前朗读偏好不会播放它。请长按回复旁的耳机改成可朗读类型。`;
+    }
+    const candidates = lines.filter(item => shouldRead(item, reading));
+    if (!candidates.length) {
+        return reading.mode === 'dialogue'
+            ? '当前模式只读对白，但这条回复没有识别到对白。请长按回复旁的耳机重判，或手动把句子改成对白。'
+            : '这条回复中的台词都被当前朗读偏好排除了。请检查“角色心声”设置或长按回复旁的耳机打开纠正。';
+    }
+    const selected = candidates.filter(item => matchesSpeaker(cast, item, speaker));
+    if (speaker && !selected.length) {
+        return `副模型没有确认可播放的“${speaker}”对白。请长按回复旁的耳机手动指定说话人，或让副模型重新判断。`;
+    }
+    const audible = selected.filter(item => !voiceForRole(cast, roleForLine(cast, item)).skip);
+    if (!audible.length) {
+        const who = speaker ? `“${speaker}”` : '相关角色';
+        return `${who}的声音被设为“跳过，不朗读”。请到“角色声音”里换一个声音后再试。`;
+    }
+    return '当前没有可播放的台词。请长按回复旁的耳机重判或手动纠正，再试一次。';
+}
+
 function current(task, snap) {
     return active === task && !task.ctrl.signal.aborted && isCurrent(snap);
 }
@@ -109,13 +148,11 @@ async function run(task, snap) {
     }
     if (!current(task, snap)) return false;
     const cast = getCast(snap.scope);
-    const castRole = item => ['N', 'Q'].includes(item.type) ? { kind: 'narrator', label: '旁白' } : resolveSpeaker(cast, item.speaker);
-    const selectedUser = speaker && isUserName(speaker);
-    const selectedChar = speaker && !selectedUser ? findChar(cast, speaker) : null;
-    task.clips = buildLines(snap, record, null).flatMap(item => {
+    const lines = buildLines(snap, record, null);
+    task.clips = lines.flatMap(item => {
         if (!shouldRead(item, reading) || (line != null && line !== item.n)) return [];
-        const role = castRole(item);
-        if (speaker && (item.from === 'rules' || !(selectedUser ? role.kind === 'user' : selectedChar && role.kind === 'char' && role.name === selectedChar.name))) return [];
+        if (speaker && !matchesSpeaker(cast, item, speaker)) return [];
+        const role = roleForLine(cast, item);
         const choice = voiceForRole(cast, role);
         if (choice.skip) return [];
         const voice = choice.voice ?? { provider: settings.tts.active, voice: settings.tts[settings.tts.active].voice };
@@ -146,7 +183,7 @@ async function run(task, snap) {
         if (!current(task, snap)) return false;
         if (ticket === task.jump) task.index++;
     }
-    if (!played) toast('info', speaker ? `没有可确认、可播放的「${speaker}」对白。不会改读其他角色。` : '当前模式下没有可朗读的台词，或这些角色已设为跳过。');
+    if (!played) toast('info', describeNoClips({ lines, reading, speaker, cast, lineNumber: line?.line ?? null }));
     return played;
 }
 

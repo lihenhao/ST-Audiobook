@@ -6,6 +6,7 @@ import { splitForSpeech } from '../src/audio-cache.js';
 import { initSettings } from '../src/settings.js';
 import { getCast, setRoleChoice, voiceForRole } from '../src/cast.js';
 import { buildLines, cancelAll, ensureAnalysis, getRecord, isCurrent, setOverride, snapshot } from '../src/analysis/engine.js';
+import { filterCorrectableLines } from '../src/ui/lines-view.js';
 import { isReading, latestReplyId, readMessage, stopReading } from '../src/reader.js';
 import { segmentMessage } from '../src/text/segment.js';
 import { locateReading } from '../src/text/tap-position.js';
@@ -85,6 +86,29 @@ test('manual edits beat labels and survive forced analysis, not changed replies'
     assert.equal(isCurrent(snap), false);
     assert.equal(await getRecord(snapshot(1)), null);
     assert.deepEqual(buildLines(snapshot(1), rerun).map(line => line.from), ['rules', 'rules']);
+});
+
+test('correction candidates keep AI skip lines and allow edits without an AI record', async () => {
+    putReply('“需要纠正的句子。”');
+    const snap = snapshot(1);
+    const lines = [
+        { n: 1, type: 'S', from: 'ai' },
+        { n: 2, type: 'S', from: 'rules' },
+        { n: 3, type: 'D', from: 'ai' },
+    ];
+    assert.deepEqual(filterCorrectableLines(lines, 'all'), [lines[0], lines[2]]);
+    assert.deepEqual(filterCorrectableLines(lines, 'dialogue'), [lines[2]]);
+    await setOverride(snap, 1, ['D', '主角', null]);
+    const record = await getRecord(snap);
+    assert.deepEqual(buildLines(snap, record)[0], {
+        n: 1,
+        unit: buildLines(snap, record)[0].unit,
+        type: 'D',
+        speaker: '主角',
+        tone: null,
+        from: 'user',
+        pending: false,
+    });
 });
 
 test('late analysis after editing, swipe, replacement or chat switch is discarded', async () => {

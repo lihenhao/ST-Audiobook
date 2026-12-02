@@ -25,8 +25,13 @@ export function playbackControls() {
     return { el, onLeave: readerBus.on('state', paint) };
 }
 
+export function filterCorrectableLines(lines, mode) {
+    return lines.filter(line => (line.type !== 'S' || line.from !== 'rules') && (mode === 'all' || line.type === 'D'));
+}
+
 export function buildLinesView(mesId, sample) {
     const snap = snapshot(mesId);
+    if (!snap) return { title: '纠正台词', el: h('p', { class: 'stab-hint' }, '这条回复已不可用，或暂时没有可纠正的正文。'), onLeave() {} };
     const status = h('small', { class: 'stab-status', 'aria-live': 'polite' });
     const list = h('div', { class: 'stab-corrections' });
     const filter = h('select', { class: 'text_pole stab-select', 'aria-label': '显示台词范围' },
@@ -37,7 +42,7 @@ export function buildLinesView(mesId, sample) {
     function valid() {
         if (closed) return false;
         if (isCurrent(snap)) return true;
-        status.textContent = '回复已改变，请重新播放后再纠正。';
+        status.textContent = '回复已改变，请关闭后重新打开这条回复的纠正。';
         list.replaceChildren();
         rerun.disabled = true;
         return false;
@@ -76,9 +81,24 @@ export function buildLinesView(mesId, sample) {
         if (!valid()) return;
         const cast = getCast(snap.scope);
         const names = [...new Set([...snap.scope.members, ...cast.chars.map(c => c.name), snap.message.name])].filter(n => n && n !== '?' && !isUserName(n));
-        const lines = buildLines(snap, record, null).filter(line => (line.type !== 'S' || line.from === 'user') && (filter.value === 'all' || line.type === 'D'));
+        const allLines = buildLines(snap, record, null);
+        let lines = filterCorrectableLines(allLines, filter.value);
+        if (filter.value === 'dialogue' && !lines.length) {
+            const fallback = filterCorrectableLines(allLines, 'all');
+            if (fallback.length) {
+                filter.value = 'all';
+                lines = fallback;
+            }
+        }
         list.replaceChildren();
-        if (!lines.length) list.append(h('p', { class: 'stab-hint' }, filter.value === 'dialogue' ? '这里没有识别到对白。要纠正误判，请切到「全部正文」。' : '没有可纠正的正文。'));
+        if (!lines.length) {
+            const message = allLines.length
+                ? filter.value === 'dialogue'
+                    ? '这里没有识别到对白，已自动显示全部正文；点句子可纠正误判。'
+                    : '没有可纠正的正文。被正文过滤剔除的内容不会送给副模型，也不能在这里恢复。'
+                : '这条回复的正文都被正文过滤剔除了，请检查「正文过滤」设置。';
+            list.append(h('p', { class: 'stab-hint' }, message));
+        }
         for (const line of lines) {
             const expanded = editing === line.n;
             const label = line.speaker ? resolveSpeaker(cast, line.speaker).label : TYPES[line.type];
@@ -113,7 +133,7 @@ export function buildLinesView(mesId, sample) {
     }
     filter.addEventListener('change', () => { editing = undefined; render(); });
     const el = h('div', { class: 'stab-view' },
-        h('section', { class: 'stab-listen-card' }, h('div', { class: 'stab-kicker' }, `刚听过 · 第 ${mesId + 1} 条`),
+        h('section', { class: 'stab-listen-card' }, h('div', { class: 'stab-kicker' }, `第 ${mesId + 1} 条回复`),
             sample && h('p', null, sample), rerun,
             h('small', { class: 'stab-hint' }, aiAvailable() ? '重新检查类型和说话人。不会覆盖你手动改过的句子。' : '可手动纠正；如需重新判断，先在副模型设置里启用 AI 识别。')),
         status, h('div', { class: 'stab-correction-toolbar' }, h('strong', null, '手动纠正'), filter), list);
