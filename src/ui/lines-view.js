@@ -1,9 +1,9 @@
-import { aiAvailable, analysisBus, buildLines, describeError, ensureAnalysis, getRecord, isCurrent, setOverride, snapshot } from '../analysis/engine.js';
-import { getCast, resolveSpeaker } from '../cast.js';
-import { readMessage, readerBus, readingState, stepReading, stopReading, togglePause } from '../reader.js';
+import { aiAvailable, buildLines, describeError, ensureAnalysis, getRecord, isCurrent, setOverride, snapshot } from '../analysis/engine.js';
+import { getCast, isUserName, resolveSpeaker } from '../cast.js';
+import { readerBus, readingState, stepReading, stopReading, togglePause } from '../reader.js';
 import { button, h } from './dom.js';
 
-const TYPES = { N: '旁白', D: '对白', T: '心理', Q: '引用', S: '跳过' };
+const TYPES = { N: '旁白', D: '对白', T: '角色心声', Q: '引用', S: '跳过' };
 
 export function playbackControls() {
     const status = h('small', { class: 'stab-status', 'aria-live': 'polite' });
@@ -25,80 +25,98 @@ export function playbackControls() {
     return { el, onLeave: readerBus.on('state', paint) };
 }
 
-export function buildLinesView(mesId) {
+export function buildLinesView(mesId, sample) {
     const snap = snapshot(mesId);
     const status = h('small', { class: 'stab-status', 'aria-live': 'polite' });
-    const list = h('div', { class: 'stab-view' });
-    const controls = playbackControls();
+    const list = h('div', { class: 'stab-corrections' });
+    const filter = h('select', { class: 'text_pole stab-select', 'aria-label': '显示台词范围' },
+        h('option', { value: 'dialogue' }, '只看对白'), h('option', { value: 'all' }, '全部正文'));
     let closed = false;
+    let record;
+    let editing;
     function valid() {
         if (closed) return false;
         if (isCurrent(snap)) return true;
-        status.textContent = '回复已改变，请重新打开台词表。';
+        status.textContent = '回复已改变，请重新播放后再纠正。';
         list.replaceChildren();
+        rerun.disabled = true;
         return false;
     }
-    function render(record) {
+    async function change(line, label) {
+        if (!valid()) return;
+        try {
+            await setOverride(snap, line.n, label);
+            record = await getRecord(snap);
+            editing = undefined;
+            render();
+        } catch { if (valid()) status.textContent = '未能写入纠正，请检查浏览器存储。'; }
+    }
+    function editor(line, names) {
+        const type = h('select', { class: 'text_pole stab-select', 'aria-label': '这句的类型' },
+            Object.entries(TYPES).map(([value, label]) => h('option', { value, selected: line.type === value }, label)));
+        const choices = h('select', { class: 'text_pole stab-select', 'aria-label': '选择说话人' },
+            h('option', { value: '?' }, '未知'), h('option', { value: '你' }, '你（用户角色）'),
+            names.map(name => h('option', { value: name }, name)), h('option', { value: '' }, '其他…'));
+        choices.value = isUserName(line.speaker) ? '你' : names.includes(line.speaker) ? line.speaker : line.speaker && line.speaker !== '?' ? '' : '?';
+        const custom = h('input', { class: 'text_pole stab-input', 'aria-label': '其他说话人名称', placeholder: '填写名单里没有的角色', value: choices.value === '' ? line.speaker : '', maxlength: 40 });
+        const people = h('div', { class: 'stab-view' }, choices, custom);
+        const spoken = () => ['D', 'T'].includes(type.value);
+        function paint() { people.hidden = !spoken(); custom.hidden = choices.value !== ''; }
+        type.addEventListener('change', paint);
+        choices.addEventListener('change', paint);
+        paint();
+        return h('div', { class: 'stab-correction-editor' }, h('div', { class: 'stab-row' }, type, people),
+            h('div', { class: 'stab-actions' }, button('保存纠正', { onclick: () => {
+                const name = spoken() ? (choices.value || custom.value.trim()) : null;
+                if (spoken() && !name) { custom.focus(); return; }
+                void change(line, [type.value, name, line.tone]);
+            } }), line.from === 'user' && button('撤销纠正', { onclick: () => void change(line, null) })));
+    }
+    function render() {
         if (!valid()) return;
         const cast = getCast(snap.scope);
-        const lines = buildLines(snap, record, null);
-        list.replaceChildren(...lines.map(line => {
-            const source = h('small', { class: 'stab-hint' }, `第 ${line.n} 句 · ${line.from === 'user' ? '人工' : line.from === 'ai' ? '副模型' : '规则'}`);
-            const type = h('select', { class: 'text_pole stab-select', 'aria-label': `第 ${line.n} 句类型` },
-                Object.entries(TYPES).map(([value, label]) => h('option', { value, selected: line.type === value }, label)));
-            const speaker = h('input', { class: 'text_pole stab-input', value: line.speaker ?? '', placeholder: '说话人', 'aria-label': `第 ${line.n} 句说话人`, maxlength: '40' });
-            const undo = button('撤销纠正', { hidden: line.from !== 'user', onclick: async () => {
-                if (!valid()) return;
-                try { await setOverride(snap, line.n, null); render(await getRecord(snap)); }
-                catch { status.textContent = '未能写入纠正，请检查浏览器存储。'; }
-            } });
-            let savedSpeaker = line.speaker;
-            const save = async () => {
-                if (!valid()) return;
-                const name = speaker.value.trim() || null;
-                try {
-                    await setOverride(snap, line.n, [type.value, name, line.tone]);
-                    savedSpeaker = name;
-                    playRole.hidden = !savedSpeaker || !['D', 'T'].includes(type.value);
-                    source.textContent = `第 ${line.n} 句 · 人工`;
-                    undo.hidden = false;
-                } catch { status.textContent = '未能写入纠正，请检查浏览器存储。'; }
-            };
-            speaker.addEventListener('keydown', e => {
-                if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); void save(); }
-            });
-            const playRole = button('只播这个角色', { hidden: !line.speaker, onclick: () => {
-                if (valid() && savedSpeaker) void readMessage(mesId, { speaker: resolveSpeaker(cast, savedSpeaker).label });
-            } });
-            return h('div', { class: 'stab-card stab-item' }, source, h('div', null, line.unit.text),
-                line.unit.tr && h('small', { class: 'stab-hint' }, `译文：${line.unit.tr.text}`),
-                h('div', { class: 'stab-row' }, type, speaker), h('div', { class: 'stab-actions' },
-                    button('保存纠正', { onclick: save }),
-                    button('播放本句', { onclick: () => { if (valid()) void readMessage(mesId, { line: line.n }); } }),
-                    playRole, undo));
-        }));
+        const names = [...new Set([...snap.scope.members, ...cast.chars.map(c => c.name), snap.message.name])].filter(n => n && n !== '?' && !isUserName(n));
+        const lines = buildLines(snap, record, null).filter(line => (line.type !== 'S' || line.from === 'user') && (filter.value === 'all' || line.type === 'D'));
+        list.replaceChildren();
+        if (!lines.length) list.append(h('p', { class: 'stab-hint' }, filter.value === 'dialogue' ? '这里没有识别到对白。要纠正误判，请切到「全部正文」。' : '没有可纠正的正文。'));
+        for (const line of lines) {
+            const expanded = editing === line.n;
+            const label = line.speaker ? resolveSpeaker(cast, line.speaker).label : TYPES[line.type];
+            const row = h('button', { type: 'button', class: 'stab-correction-row', 'aria-expanded': String(expanded), onclick: () => {
+                editing = expanded ? undefined : line.n;
+                render();
+                if (!expanded) list.querySelector('[aria-expanded="true"]')?.focus({ preventScroll: true });
+            } }, h('small', null, label), h('span', { class: expanded ? '' : 'stab-line-summary' }, line.unit.text));
+            list.append(h('div', null, row, expanded && editor(line, names)));
+        }
     }
-    const rerun = button('重新识别', { onclick: () => void refresh(true) });
+    const rerun = button('让副模型重新判断', { class: 'stab-listen-primary', onclick: () => void refresh(true) }, 'fa-rotate');
     async function refresh(force = false) {
         if (!valid()) return;
+        if (force && !aiAvailable()) return;
         rerun.disabled = true;
+        if (force) editing = undefined;
         try {
-            render(await getRecord(snap));
+            if (aiAvailable()) {
+                status.textContent = force ? '副模型正在重新判断这条回复…' : '正在读取识别结果…';
+                record = await ensureAnalysis(mesId, { priority: true, force });
+            } else record = await getRecord(snap);
             if (!valid()) return;
-            if (aiAvailable()) status.textContent = '正在识别…';
-            const record = await ensureAnalysis(mesId, { priority: true, force });
-            if (!valid()) return;
-            render(record);
-            status.textContent = record?.by === 'ai' ? (record.missing ? `识别完成，${record.missing} 句按规则补全。` : '识别完成，人工纠正优先。') : '目前按引号粗分，可手动纠正。';
+            render();
+            status.textContent = force ? '已重新判断，人工纠正仍然有效。可返回再听一次。' : record?.by === 'ai' && !record.missing ? '点需要纠正的句子即可。' : '未识别的部分按引号粗分。点需要纠正的句子即可。';
         } catch (err) {
-            if (valid()) status.textContent = describeError(err);
-        } finally { rerun.disabled = !aiAvailable(); }
+            if (!valid()) return;
+            status.textContent = describeError(err);
+            record = await getRecord(snap);
+            render();
+        } finally { rerun.disabled = !valid() || !aiAvailable(); }
     }
-    const off = analysisBus.on('progress', e => {
-        if (snap?.fp === e.fp && valid()) status.textContent = `已识别 ${e.labeled}/${e.total} 句…`;
-    });
-    const el = h('div', { class: 'stab-view' }, h('div', { class: 'stab-actions' }, rerun,
-        button('播放整条', { onclick: () => { if (valid()) void readMessage(mesId); } }, 'fa-play')), controls.el, status, list);
+    filter.addEventListener('change', () => { editing = undefined; render(); });
+    const el = h('div', { class: 'stab-view' },
+        h('section', { class: 'stab-listen-card' }, h('div', { class: 'stab-kicker' }, `刚听过 · 第 ${mesId + 1} 条`),
+            sample && h('p', null, sample), rerun,
+            h('small', { class: 'stab-hint' }, aiAvailable() ? '重新检查类型和说话人。不会覆盖你手动改过的句子。' : '可手动纠正；如需重新判断，先在副模型设置里启用 AI 识别。')),
+        status, h('div', { class: 'stab-correction-toolbar' }, h('strong', null, '手动纠正'), filter), list);
     void refresh();
-    return { title: '台词表', el, onLeave: () => { closed = true; off(); controls.onLeave(); } };
+    return { title: '纠正台词', el, onLeave: () => { closed = true; } };
 }

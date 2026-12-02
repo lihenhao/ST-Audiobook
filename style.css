@@ -185,9 +185,15 @@
 .stab-lines-button {
     min-width: 40px;
     min-height: 40px;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: inherit;
     display: inline-grid;
     place-items: center;
 }
+
+.stab-lines-button.stab-reply-reading { color: var(--SmartThemeQuoteColor, #e3b57c); }
 
 .stab-row {
     display: flex;
@@ -409,3 +415,77 @@
 .stab-drawer-content .stab-row {
     flex-wrap: wrap;
 }
+
+
+.stab-home, .stab-setting-list { display: grid; gap: 12px; min-width: 0; }
+.stab-listen-card {
+    display: grid;
+    gap: 8px;
+    padding: 16px;
+    border: 1px solid rgba(111, 180, 172, .38);
+    border-radius: 16px;
+    background: linear-gradient(135deg, rgba(42, 153, 143, .25), rgba(76, 117, 119, .08));
+}
+.stab-kicker { display: flex; align-items: center; gap: 7px; font-size: .78em; font-weight: 700; letter-spacing: .08em; opacity: .82; }
+.stab-listen-card p { margin: 0 0 4px; font-size: .86em; opacity: .82; }
+.stab-btn.stab-listen-primary { background: #87dbcb; border-color: #87dbcb; color: #142f2b; font-weight: 700; }
+.stab-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 2px; cursor: pointer; }
+.stab-toggle-row + .stab-toggle-row { border-top: 1px solid var(--SmartThemeBorderColor); }
+.stab-toggle-row span { min-width: 0; }
+.stab-toggle-row small { display: block; margin-top: 3px; line-height: 1.3; opacity: .75; }
+.stab-toggle-row input { flex: 0 0 auto; width: 19px; height: 19px; margin-right: 3px; accent-color: #50baa8; }
+.stab-setting {
+    --stab-tile: #50baa8;
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr) 12px;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 56px;
+    padding: 8px 10px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 12px;
+    background: rgba(128, 128, 128, .08);
+    color: inherit;
+    text-align: start;
+    font: inherit;
+    cursor: pointer;
+}
+.stab-setting:disabled { opacity: .55; cursor: default; }
+.stab-setting-correction { --stab-tile: #e2bd82; }
+.stab-setting-side { --stab-tile: #ab8df3; background: rgba(159, 121, 241, .14); border-color: rgba(159, 121, 241, .43); }
+.stab-setting-cast { --stab-tile: #e3b57c; }
+.stab-setting-filter { --stab-tile: #86b5df; }
+.stab-setting-icon { display: grid; place-items: center; height: 34px; border-radius: 9px; color: #171a23; background: var(--stab-tile); }
+.stab-setting strong, .stab-setting small { display: block; overflow-wrap: anywhere; }
+.stab-setting small { margin-top: 2px; opacity: .78; }
+.stab-setting > i:last-child { font-size: .75em; opacity: .65; }
+.stab-side-intro { display: flex; gap: 10px; align-items: center; padding: 12px; border-radius: 12px; background: rgba(159, 121, 241, .14); }
+.stab-model-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; }
+.stab-model-controls > div { grid-column: 1 / -1; }
+.stab-model-controls select, .stab-role-voice select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.stab-role-voice, .stab-correction-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.stab-voice-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.stab-corrections { border-top: 1px solid var(--SmartThemeBorderColor); }
+.stab-correction-row {
+    display: grid;
+    grid-template-columns: minmax(55px, 23%) minmax(0, 1fr);
+    align-items: baseline;
+    gap: 8px;
+    min-height: 42px;
+    width: 100%;
+    text-align: start;
+    padding: 6px 4px;
+    color: inherit;
+    font: inherit;
+    border: 0;
+    border-bottom: 1px solid var(--SmartThemeBorderColor);
+    background: transparent;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+.stab-correction-row small { opacity: .8; }
+.stab-line-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stab-correction-editor { padding: 8px; background: rgba(128, 128, 128, .12); border-radius: 8px; }
+.stab-correction-editor > .stab-row { align-items: flex-start; margin-bottom: 6px; }
+.stab-correction-editor .stab-view { flex: 1; min-width: 0; }

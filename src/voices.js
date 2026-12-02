@@ -27,6 +27,10 @@ export function serviceName(provider) {
     return isLatent(getSettings().tts.openai) ? 'Latent' : 'OpenAI 兼容';
 }
 
+export function voiceLabelFor(v) {
+    return v.alias?.trim() || [serviceName(v.provider), v.sourceTitle || v.voice].join(' · ');
+}
+
 export function genderLabel(g) {
     return g === 'm' ? '男' : g === 'f' ? '女' : '';
 }
@@ -49,7 +53,8 @@ export function addVoice(v) {
     if (existing) return { voice: existing, added: false };
     const entry = {
         id: `v_${uuid().replace(/-/g, '').slice(0, 10)}`,
-        name: String(v.name || v.voice).trim().slice(0, 40),
+        alias: String(v.alias ?? '').trim().slice(0, 40),
+        sourceTitle: String(v.sourceTitle ?? '').trim().slice(0, 80),
         provider: v.provider,
         voice: v.voice,
         gender: v.gender ?? '',
@@ -63,7 +68,7 @@ export function addVoice(v) {
 export function updateVoice(id, patch) {
     const v = getVoiceById(id);
     if (!v) return;
-    if (typeof patch.name === 'string') v.name = patch.name.trim().slice(0, 40) || v.voice;
+    if (typeof patch.alias === 'string') v.alias = patch.alias.trim().slice(0, 40);
     if (typeof patch.gender === 'string') v.gender = patch.gender;
     saveSettings();
 }
@@ -88,16 +93,25 @@ export function removeVoice(id) {
 /** Version 0.1 kept one voice per service. Those become the first saved voices. */
 export function migrateVoices() {
     const s = getSettings();
+    let updated = false;
+    for (const voice of s.voices) {
+        if (typeof voice.alias === 'string') continue;
+        voice.alias = voice.name ?? '';
+        const current = s.tts[voice.provider];
+        voice.sourceTitle = voice.provider === 'fish' && current?.voice === voice.voice ? (current.voiceTitle || '').split(' · ')[0] : '';
+        updated = true;
+    }
+    if (updated) saveSettings();
     if (s.voicesMigrated) return;
     s.voicesMigrated = true;
     const fish = s.tts.fish;
     const ai = s.tts.openai;
     const made = {};
     if (fish.voice) {
-        const name = String(fish.voiceTitle || '').split(' · ')[0] || 'Fish 声音';
-        made.fish = addVoice({ provider: 'fish', voice: fish.voice, name, gender: guessGender(fish.voiceTitle) }).voice;
+        const sourceTitle = String(fish.voiceTitle || '').split(' · ')[0];
+        made.fish = addVoice({ provider: 'fish', voice: fish.voice, sourceTitle, gender: guessGender(fish.voiceTitle) }).voice;
     }
-    if (ai.voice) made.openai = addVoice({ provider: 'openai', voice: ai.voice, name: ai.voice }).voice;
+    if (ai.voice) made.openai = addVoice({ provider: 'openai', voice: ai.voice }).voice;
     const preferred = made[s.tts.active];
     if (preferred) s.defaultVoice = preferred.id;
     saveSettings();

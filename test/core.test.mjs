@@ -6,7 +6,12 @@ import { splitForSpeech } from '../src/audio-cache.js';
 import { initSettings } from '../src/settings.js';
 import { getCast, setRoleChoice, voiceForRole } from '../src/cast.js';
 import { buildLines, cancelAll, ensureAnalysis, getRecord, isCurrent, setOverride, snapshot } from '../src/analysis/engine.js';
-import { isReading, readMessage, stopReading } from '../src/reader.js';
+import { isReading, latestReplyId, readMessage, stopReading } from '../src/reader.js';
+import { segmentMessage } from '../src/text/segment.js';
+import { locateReading } from '../src/text/tap-position.js';
+import { complete, describeSideError, listSideModels } from '../src/analysis/side-model.js';
+import { setKey } from '../src/keys.js';
+import { addVoice, migrateVoices, updateVoice, voiceLabelFor } from '../src/voices.js';
 
 const db = new Map();
 let beforeWrite;
@@ -184,4 +189,131 @@ test('roles distinguish default, explicitly skipped, and a specified voice', () 
     assert.deepEqual(voiceForRole(cast, role), { skip: true });
     setRoleChoice(cast, role, 'second');
     assert.equal(voiceForRole(cast, role).voice.id, 'second');
+});
+
+
+test('reasoning is excluded before labels while character dialogue stays intact', async () => {
+    const raw = `<THINK note="a > b">藏起来<Think>里层</Think>也跳过</THINK>
+<my-draft>不许识别</my-draft>
+[思考]额外标记[思考]嵌套[/思考]还有[/思考]
+“我回来了。”
+<analysis>未闭合的推理`;
+    const options = { skipTags: ['my-draft'], skipStart: '[思考]', skipEnd: '[/思考]' };
+    assert.deepEqual(segmentMessage(raw, options).units.map(u => u.text), ['我回来了。']);
+    assert.equal(segmentMessage(['```', '<think>代码里的标签', '```', '可读正文。'].join(String.fromCharCode(10))).units[0].text, '可读正文。');
+    settings.reading.skipTags = 'my-draft';
+    settings.reading.skipStart = '[思考]';
+    settings.reading.skipEnd = '[/思考]';
+    settings.analysis.method = 'ai';
+    putReply(raw);
+    reply = async payload => {
+        assert.match(payload.messages[1].content, /我回来了/);
+        assert.doesNotMatch(payload.messages[1].content, /藏起来|里层|也跳过|不许识别|额外标记|未闭合/);
+        return { content: '1|D|主角|-' };
+    };
+    await ensureAnalysis(1);
+    Object.assign(settings.reading, { skipTags: 'status, state, details', skipStart: '', skipEnd: '' });
+});
+
+test('summary tags and exact non-English markers are left out of analysis', async () => {
+    const raw = `开头。
+<summary>摘要里不读的内容。</summary>
+[小剧场]剧场里不读的内容。[/小剧场]
+结尾。`;
+    for (const [start, end] of [['[小剧场]', '[/小剧场]'], ['<小剧场>', '</小剧场>']]) {
+        const text = raw.replace('[小剧场]', start).replace('[/小剧场]', end);
+        assert.deepEqual(segmentMessage(text, { skipTags: ['summary'], skipStart: start, skipEnd: end }).units.map(u => u.text), ['开头。', '结尾。']);
+    }
+    const { skipTags, skipStart, skipEnd } = settings.reading;
+    Object.assign(settings.reading, { skipTags: 'summary', skipStart: '[小剧场]', skipEnd: '[/小剧场]' });
+    settings.analysis.method = 'ai';
+    putReply(raw);
+    reply = async payload => {
+        const input = payload.messages[1].content;
+        assert.match(input, /开头。/);
+        assert.match(input, /结尾。/);
+        assert.doesNotMatch(input, /摘要里不读|剧场里不读/);
+        return { content: '1|N|-|-\n2|N|-|-' };
+    };
+    try {
+        const record = await ensureAnalysis(1);
+        assert.equal(record.by, 'ai');
+        assert.equal(c.chat[1].mes, raw);
+    } finally {
+        Object.assign(settings.reading, { skipTags, skipStart, skipEnd });
+    }
+});
+
+test('inline playback resolves exact sentences and repeated visible text safely', () => {
+    const raw = `**第一句。** 第二句。
+“重复。”
+“重复。”`;
+    const units = segmentMessage(raw).units;
+    const full = '第一句。 第二句。“重复。”“重复。”';
+    assert.deepEqual(locateReading(raw, {}, units, { block: '第一句。 第二句。', at: 6, full, fullAt: 6 }), { line: 1, sentence: '第二句。' });
+    const block = '“重复。”';
+    assert.deepEqual(locateReading(raw, {}, units, { block, at: 1, full, fullAt: full.lastIndexOf('重复') }), { line: 3, sentence: '重复。' });
+    assert.equal(locateReading(raw, {}, units, { block, at: 1, full: '改过的正文“重复。”' }), null);
+    const masked = '<private>不可播放</private>可以播放。';
+    const opts = { skipTags: ['private'] };
+    assert.equal(locateReading(masked, opts, segmentMessage(masked, opts).units, { block: '不可播放可以播放。', at: 1, full: '不可播放可以播放。', fullAt: 1 }), null);
+});
+
+test('latest reply does not fall back to history while a new reply is streaming', () => {
+    putReply('老回复');
+    c.chat.push({ name: '主角', mes: '正在生成' });
+    c.streamingProcessor = { messageId: 2, isFinished: false };
+    assert.equal(latestReplyId(), null);
+    c.streamingProcessor.isFinished = true;
+    assert.equal(latestReplyId(), 2);
+    c.chat.pop();
+    c.streamingProcessor = null;
+    assert.equal(latestReplyId(), 1);
+});
+
+test('direct and forwarded side model calls are separate and direct omits empty auth', async t => {
+    Object.assign(settings.analysis, { transport: 'direct', model: 'mock', url: 'http://127.0.0.1:5057/v1' });
+    const messages = [{ role: 'user', content: 'test only' }];
+    let calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, opts) => {
+        calls.push({ url, auth: new Headers(opts.headers).get('Authorization'), body: opts.body && JSON.parse(opts.body) });
+        if (url === '/api/backends/chat-completions/status') return Response.json({ data: [{ id: 'mock' }] });
+        if (url.endsWith('/models')) return Response.json({ data: [{ id: 'mock' }, { id: 'mock' }] });
+        return Response.json({ choices: [{ message: { content: 'OK', reasoning_content: 'must not be returned' } }] });
+    });
+    await setKey('side', '');
+    assert.deepEqual(await listSideModels(), ['mock']);
+    assert.equal((await complete(messages)).content, 'OK');
+    assert.deepEqual(calls.map(x => [x.url, x.auth]), [['http://127.0.0.1:5057/v1/models', null], ['http://127.0.0.1:5057/v1/chat/completions', null]]);
+    assert.deepEqual(calls[1].body.messages, messages);
+    await setKey('side', 'unit-test-demo');
+    await complete(messages);
+    assert.equal(calls.at(-1).auth, 'Bearer unit-test-demo');
+    await setKey('side', '');
+    calls = [];
+    settings.analysis.transport = 'st-proxy';
+    c.getRequestHeaders = () => ({ 'Content-Type': 'application/json' });
+    reply = async payload => { assert.equal(payload.secret_id, 'st-audiobook-no-secret'); throw new Error('Unauthorized'); };
+    assert.deepEqual(await listSideModels(), ['mock']);
+    assert.equal(calls[0].url, '/api/backends/chat-completions/status');
+    await assert.rejects(complete(messages), err => /浏览器直连/.test(describeSideError(err)));
+    assert.equal(calls.length, 1);
+});
+
+test('aliases can be cleared without changing the assigned voice', () => {
+    const voice = { id: 'legacy', name: '我的自定义名称', voice: 'fish-id', provider: 'fish' };
+    settings.voices = [voice];
+    settings.voicesMigrated = true;
+    Object.assign(settings.tts.fish, { voice: 'fish-id', voiceTitle: '服务原名 · 中文' });
+    const cast = getCast();
+    setRoleChoice(cast, { kind: 'narrator' }, voice.id);
+    migrateVoices();
+    assert.equal(voiceLabelFor(voice), '我的自定义名称');
+    assert.equal(voice.sourceTitle, '服务原名');
+    updateVoice('legacy', { alias: '' });
+    assert.equal(voiceLabelFor(voice), 'Fish · 服务原名');
+    assert.equal(voiceForRole(cast, { kind: 'narrator' }).voice.id, 'legacy');
+    const added = addVoice({ provider: 'fish', voice: 'fish-new', sourceTitle: '另一个服务原名' }).voice;
+    assert.equal(added.alias, '');
+    assert.equal(voiceLabelFor(added), 'Fish · 另一个服务原名');
 });

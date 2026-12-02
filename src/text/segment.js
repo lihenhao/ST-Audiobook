@@ -1,7 +1,8 @@
 // Splits one chat message into readable units: narration, quoted speech and *actions*.
 // Pure and synchronous so it runs the same in the browser and in Node tests.
 
-export const SEGMENTER_VERSION = 1;
+export const SEGMENTER_VERSION = 2;
+const REASONING_TAGS = ['think', 'thinking', 'reasoning', 'analysis', 'thought', 'chain-of-thought', 'chain_of_thought', 'reflection'];
 
 const PAIRS = new Map([
     ['“', ['”']],
@@ -14,9 +15,8 @@ const PAIRS = new Map([
 ]);
 
 const BLOCKS = [
-    /<(think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
-    /<(style|script)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
-    /<!--[\s\S]*?-->/g,
+    /<(style|script)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,
+    /<!--[\s\S]*?(?:-->|$)/g,
     /```[\s\S]*?(?:```|$)/g,
 ];
 const TAG = /<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\/?>/g;
@@ -42,18 +42,45 @@ function tagBlock(name) {
     return new RegExp(`<${n}\\b[^>]*>[\\s\\S]*?<\\/${n}\\s*>`, 'gi');
 }
 
-/**
- * Marks characters that are never read aloud: reasoning blocks, code, HTML markup,
- * markdown markers and user-configured tags.
- * @param {string} text
- * @param {{ skipTags?: string[], onlyTags?: string[] }} options
- */
+function skipBlocks(text, mask, options) {
+    const names = new Set([...REASONING_TAGS, ...(options.skipTags ?? [])].map(t => t.toLowerCase()));
+    const starts = new Map();
+    for (const match of text.matchAll(/<(\/?)([A-Za-z][\w:-]*)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^'">])*?>/g)) {
+        const [, closing, tag] = match;
+        const name = tag.toLowerCase();
+        if (!names.has(name) || mask[match.index]) continue;
+        const stack = starts.get(name) ?? [];
+        starts.set(name, stack);
+        if (closing) {
+            if (stack.length) markRange(mask, stack.pop(), match.index + match[0].length);
+        } else if (!/\/\s*>$/.test(match[0])) stack.push(match.index);
+    }
+    for (const stack of starts.values()) for (const start of stack) markRange(mask, start, text.length);
+    for (const [start, end] of [[options.skipStart, options.skipEnd], ...(options.skipPairs ?? [])]) {
+        if (!start || !end) continue;
+        for (let at = text.indexOf(start); at >= 0;) {
+            if (mask[at]) { at = text.indexOf(start, at + start.length); continue; }
+            let cursor = at + start.length;
+            let depth = 1;
+            while (depth > 0) {
+                const close = text.indexOf(end, cursor);
+                if (close < 0) { cursor = text.length; break; }
+                const next = start !== end ? text.indexOf(start, cursor) : -1;
+                if (next >= 0 && next < close) { cursor = next + start.length; depth++; }
+                else { cursor = close + end.length; depth--; }
+            }
+            markRange(mask, at, cursor);
+            at = text.indexOf(start, cursor);
+        }
+    }
+}
+
 export function buildMask(text, options = {}) {
     const mask = new Uint8Array(text.length);
-    const blocks = [...BLOCKS, ...(options.skipTags ?? []).filter(Boolean).map(tagBlock)];
-    for (const re of blocks) {
+    for (const re of BLOCKS) {
         for (const m of text.matchAll(re)) markRange(mask, m.index, m.index + m[0].length);
     }
+    skipBlocks(text, mask, options);
 
     const only = (options.onlyTags ?? []).filter(Boolean);
     if (only.length) {

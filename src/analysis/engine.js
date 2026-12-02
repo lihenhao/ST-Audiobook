@@ -39,7 +39,11 @@ function remember(map, key, value, limit) {
 
 export function segmentOptions() {
     const r = getSettings().reading;
-    return { skipTags: splitList(r.skipTags), onlyTags: splitList(r.onlyTags) };
+    const reasoning = ctx().powerUserSettings?.reasoning;
+    const prefix = reasoning?.prefix?.trim();
+    const suffix = reasoning?.suffix?.trim();
+    const skipPairs = prefix && suffix ? [[prefix, suffix]] : [];
+    return { skipTags: splitList(r.skipTags), onlyTags: splitList(r.onlyTags), skipStart: r.skipStart, skipEnd: r.skipEnd, skipPairs };
 }
 
 /**
@@ -50,6 +54,7 @@ export function snapshot(mesId) {
     const c = ctx();
     const m = c.chat?.[mesId];
     if (!m || m.is_user || m.is_system) return null;
+    if (c.streamingProcessor?.messageId === mesId && !c.streamingProcessor.isFinished) return null;
     const scope = currentScope();
     if (!scope) return null;
     const text = String(m.mes ?? '');
@@ -64,7 +69,7 @@ export function snapshot(mesId) {
     ]));
     const fp = hashText(JSON.stringify([
         RECORD_VERSION, PROTOCOL_VERSION, identity, previousText, previous?.name, c.name1,
-        a.method, a.source, a.url, a.model, a.profileId,
+        a.method, a.source, a.transport, a.url, a.model, a.profileId,
     ]));
     return { mesId, chatId, text, fp, identity, scope, opts, message: m };
 }
@@ -181,7 +186,6 @@ async function runJob(job) {
     const { snap } = job;
     const seg = segFor(snap);
     const cast = getCast(snap.scope);
-    const guess = ruleGuess(snap.scope);
     const total = seg.units.length;
     const labels = new Array(total).fill(null);
     const added = [];
@@ -193,7 +197,7 @@ async function runJob(job) {
         if (job.ctrl.signal.aborted || !isCurrent(snap)) throw Object.assign(new Error('aborted'), { kind: 'abort' });
         const sub = sliceSeg(seg, from, to);
         const before = from ? seg.units.slice(Math.max(0, from - 4), from).map(u => u.shown).join('') : previousTail(snap);
-        const messages = buildLabelMessages({ seg: sub, roster: rosterFor(cast), userName: ctx().name1, before });
+        const messages = buildLabelMessages({ seg: sub, roster: rosterFor(cast), userName: ctx().name1, before, review: job.review });
         const res = await complete(messages, { signal: job.ctrl.signal });
         if (job.ctrl.signal.aborted || !isCurrent(snap)) throw Object.assign(new Error('aborted'), { kind: 'abort' });
         ms += res.ms;
@@ -203,7 +207,7 @@ async function runJob(job) {
         added.push(...parsed.newcomers);
         for (let i = 0; i < sub.units.length; i++) {
             const l = parsed.labels.get(i + 1);
-            labels[from + i] = l ? [l.type, l.speaker, l.tone] : ruleLabel(seg.units[from + i], guess, cast);
+            labels[from + i] = l ? [l.type, l.speaker, l.tone] : null;
         }
         job.labeled = to;
         job.partial = labels;
@@ -249,7 +253,7 @@ async function pump() {
 }
 
 export function describeError(err) {
-    if (err?.kind === 'format') return '副模型的回答格式看不懂，先按引号粗分了。可以换一个模型，或者点「重新认」再试。';
+    if (err?.kind === 'format') return '副模型返回的格式无法识别。可以换个模型，或点「让副模型重新判断」再试。';
     return describeSideError(err);
 }
 
@@ -280,9 +284,14 @@ export async function ensureAnalysis(mesId, { priority = false, force = false } 
             queue.splice(queue.indexOf(existing), 1);
             queue.unshift(existing);
         }
+        if (force && !existing.review) {
+            await existing.promise.catch(() => {});
+            if (started !== epoch || !isCurrent(snap)) throw stale();
+            return ensureAnalysis(mesId, { priority, force });
+        }
         return existing.promise;
     }
-    const job = { snap, fp: snap.fp, mesId, ctrl: new AbortController(), labeled: 0, total: 0, partial: null, state: 'queued' };
+    const job = { snap, fp: snap.fp, mesId, review: force, ctrl: new AbortController(), labeled: 0, total: 0, partial: null, state: 'queued' };
     job.promise = new Promise((resolve, reject) => {
         job.resolve = resolve;
         job.reject = reject;

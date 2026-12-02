@@ -6,35 +6,59 @@ import { migrateVoices } from './src/voices.js';
 import { buildAnalysisView } from './src/ui/analysis-view.js';
 import { buildCastView } from './src/ui/cast-view.js';
 import { buildLinesView, playbackControls } from './src/ui/lines-view.js';
-import { analyzeInBackground, cancelAll, pruneStore, snapshot } from './src/analysis/engine.js';
-import { isReading, readChat, readMessage, stopReading } from './src/reader.js';
-import { button, h } from './src/ui/dom.js';
+import { analyzeInBackground, cancelAll, pruneStore } from './src/analysis/engine.js';
+import { clearRecentPlayback, discardStalePlayback, isReading, latestReplyId, readMessage, readerBus, readingState, recentPlayback, stopReading, toggleReplyReading } from './src/reader.js';
+import { button, h, icon } from './src/ui/dom.js';
 import { closePanel, mountFloat, openPanel, pushView, resetFabPosition, setFabVisible } from './src/ui/float.js';
 import { buildTtsView } from './src/ui/tts-view.js';
+import { buildReadingView } from './src/ui/reading-view.js';
+import { buildFilterView } from './src/ui/filter-view.js';
+import { installTapReading } from './src/ui/tap-reading.js';
+import { sideLabel, sideReady } from './src/analysis/side-model.js';
 import { ctx, toast } from './src/util.js';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
+
+function openView(factory) {
+    const view = factory();
+    openPanel();
+    pushView(view.title, view.el, view.onLeave);
+}
+
+function settingLink(kind, glyph, label, detail, factory) {
+    return h('button', { type: 'button', class: `stab-setting stab-setting-${kind}`, onclick: () => openView(factory) },
+        icon(glyph, 'stab-setting-icon'), h('span', null, h('strong', null, label), h('small', null, detail)), icon('fa-chevron-right'));
+}
 
 function buildHome() {
-    const voice = buildTtsView();
     const controls = playbackControls();
-    const reading = getSettings().reading;
-    const mode = h('select', { class: 'text_pole stab-select', 'aria-label': '朗读模式' },
-        h('option', { value: 'audiobook', selected: reading.mode === 'audiobook' }, '有声书：旁白、对白和心声'),
-        h('option', { value: 'dialogue', selected: reading.mode === 'dialogue' }, '对话：只读对白'));
-    mode.addEventListener('change', () => { reading.mode = mode.value; saveSettings(); stopReading(); });
-    const autoplay = h('input', { type: 'checkbox', checked: reading.autoplay });
-    autoplay.addEventListener('change', () => { reading.autoplay = autoplay.checked; saveSettings(); });
-    const openView = factory => () => { const view = factory(); pushView(view.title, view.el, view.onLeave); };
-    const recent = () => {
-        for (let id = (ctx().chat?.length ?? 0) - 1; id >= 0; id--) if (snapshot(id)) return buildLinesView(id);
-        return { title: '台词表', el: h('p', null, '当前没有可朗读的角色回复。') };
-    };
-    voice.el.prepend(h('div', { class: 'stab-view' },
-        h('div', { class: 'stab-actions' }, button('最新回复台词', { onclick: openView(recent) }), button('朗读整个聊天', { onclick: readChat })),
-        h('div', { class: 'stab-actions' }, button('副模型设置', { onclick: openView(buildAnalysisView) }), button('角色声音', { onclick: openView(buildCastView) })),
-        mode, h('label', { class: 'stab-seg' }, autoplay, '有声书模式下自动播放新回复'), controls.el));
-    return { ...voice, title: '有声书', onLeave: () => { voice.onLeave?.(); controls.onLeave(); } };
+    const status = h('span', null);
+    const recentHint = h('span', null);
+    const side = settingLink('side', 'fa-plug', '副模型', status, buildAnalysisView);
+    const correction = settingLink('correction', 'fa-pen', '纠正刚听过的回复', recentHint, () => {
+        const latest = recentPlayback();
+        return latest ? buildLinesView(latest.mesId, latest.sample) : { title: '纠正台词', el: h('p', null, '请先点回复旁的耳机播放。') };
+    });
+    function paint() {
+        status.textContent = sideReady() ? `已配置 · ${sideLabel()}` : '未启用 AI 识别 · 点击配置';
+        const recent = recentPlayback();
+        correction.disabled = !recent;
+        recentHint.textContent = recent ? `第 ${recent.mesId + 1} 条 · ${recent.sample}` : '先播放一条回复';
+    }
+    paint();
+    const off = readerBus.on('state', state => { if (state.state === 'playing') paint(); });
+    const offRecent = readerBus.on('recent', paint);
+    const el = h('div', { class: 'stab-home' }, controls.el,
+        h('section', { class: 'stab-setting-list', 'aria-label': '设置' },
+            h('div', { class: 'stab-kicker' }, '设置'),
+            side,
+            settingLink('reading', 'fa-sliders', '朗读偏好', '整条、对白、指定角色与点原文听', buildReadingView),
+            settingLink('voice', 'fa-wave-square', '语音服务与我的声音', 'Fish Audio、Latent、试听和自定义别名', buildTtsView),
+            settingLink('cast', 'fa-users', '角色声音', '给旁白和角色分配声音', buildCastView),
+            settingLink('filter', 'fa-filter', '正文过滤', '标签先自动剔除，其余内容由副模型判断', buildFilterView)),
+        h('section', { class: 'stab-setting-list', 'aria-label': '播放后操作' },
+            h('div', { class: 'stab-kicker' }, '播放后操作'), correction));
+    return { title: '有声书', el, onLeave: () => { off(); offRecent(); controls.onLeave(); }, onShow: paint };
 }
 
 function mountSettingsDrawer() {
@@ -95,8 +119,9 @@ async function init() {
     const stopStaleWork = () => {
         cancelAll();
         stopReading();
+        discardStalePlayback();
     };
-    eventSource.on(eventTypes.CHAT_CHANGED, () => { stopStaleWork(); closePanel(); });
+    eventSource.on(eventTypes.CHAT_CHANGED, () => { clearRecentPlayback(); stopStaleWork(); closePanel(); });
     for (const type of [eventTypes.MESSAGE_EDITED, eventTypes.MESSAGE_UPDATED, eventTypes.MESSAGE_SWIPED, eventTypes.MESSAGE_DELETED]) {
         eventSource.on(type, stopStaleWork);
     }
@@ -108,7 +133,7 @@ async function init() {
         if (!Number.isInteger(id) || ['first_message', 'impersonate', 'extension', 'command'].includes(type)) return;
         analyzeInBackground(id);
         const settings = getSettings().reading;
-        if (settings.autoplay && settings.mode === 'audiobook' && !isReading()) void readMessage(id);
+        if (settings.autoplay && id === latestReplyId() && !isReading()) void readMessage(id);
     });
     eventSource.on(eventTypes.APP_READY, mountWandItem);
     mountWandItem();
@@ -118,6 +143,23 @@ async function init() {
 function installMessageButtons() {
     const chat = document.getElementById('chat');
     if (!chat) return;
+    installTapReading(chat);
+    const buttons = new WeakMap();
+    let lastActive;
+    function paint(btn, state, id) {
+        const busy = state.mesId === id && state.state !== 'idle';
+        const title = busy ? '停止朗读这条回复' : '朗读这条回复';
+        btn.title = title;
+        btn.setAttribute('aria-label', title);
+        btn.setAttribute('aria-pressed', String(busy));
+        btn.firstElementChild.className = `fa-solid ${busy ? 'fa-stop' : 'fa-headphones'}`;
+        btn.classList.toggle('stab-reply-reading', busy);
+    }
+    readerBus.on('state', state => {
+        if (lastActive) paint(lastActive, { state: 'idle' });
+        lastActive = state.mesId == null ? null : buttons.get(ctx().chat?.[state.mesId]);
+        if (lastActive) paint(lastActive, state, state.mesId);
+    });
     const attach = mes => {
         if (!mes?.matches?.('.mes') || mes.classList.contains('stab-has-lines')) return;
         const mesId = Number(mes.getAttribute('mesid'));
@@ -125,16 +167,16 @@ function installMessageButtons() {
         const bar = mes.querySelector('.mes_buttons');
         if (!bar) return;
         mes.classList.add('stab-has-lines');
-        const btn = h('div', { class: 'mes_button stab-lines-button', title: '打开这条回复的台词表', role: 'button', tabindex: '0', 'aria-label': '台词表' }, h('i', { class: 'fa-solid fa-list-ol', 'aria-hidden': 'true' }));
-        const openLines = () => {
-            const currentId = Number(mes.getAttribute('mesid'));
-            if (!snapshot(currentId)) return;
-            const view = buildLinesView(currentId);
-            openPanel();
-            pushView(view.title, view.el, view.onLeave);
-        };
-        btn.addEventListener('click', openLines);
-        btn.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLines(); } });
+        const btn = h('button', { type: 'button', class: 'mes_button stab-lines-button' }, icon('fa-headphones'));
+        btn.addEventListener('click', () => {
+            const id = Number(mes.getAttribute('mesid'));
+            const entry = ctx().chat?.[id];
+            if (entry) buttons.set(entry, btn);
+            toggleReplyReading(id);
+        });
+        const entry = ctx().chat?.[mesId];
+        if (entry) buttons.set(entry, btn);
+        paint(btn, readingState(), mesId);
         bar.append(btn);
     };
     const scan = root => {

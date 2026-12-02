@@ -1,23 +1,30 @@
 import { currentScope, getCast, setRoleChoice, roleChoice, updateChar, addChar, findChar, isUserName, mergeChar, removeChar } from '../cast.js';
-import { listVoices, defaultVoice } from '../voices.js';
+import { listVoices, defaultVoice, getVoiceById, voiceLabelFor } from '../voices.js';
 import { getSettings, saveSettings } from '../settings.js';
 import { button, field, h } from './dom.js';
+import { pushView } from './float.js';
+import { myVoicesView } from './tts-view.js';
 
 const DEFAULT = '__default__';
 const SKIP = '__skip__';
 
 function voiceSelect(cast, role, onChange) {
     const value = roleChoice(cast, role);
-    const el = h('select', { class: 'text_pole stab-select' },
-        h('option', { value: DEFAULT, selected: value === undefined }, `使用默认声音${defaultVoice() ? `（${defaultVoice().name}）` : ''}`),
+    const label = { narrator: '旁白', user: '用户角色', unknown: '未知角色' }[role.kind] ?? role.name;
+    const el = h('select', { class: 'text_pole stab-select', 'aria-label': `${label}的声音` },
+        h('option', { value: DEFAULT, selected: value === undefined }, `使用默认声音${defaultVoice() ? `（${voiceLabelFor(defaultVoice())}）` : ''}`),
         h('option', { value: SKIP, selected: value === '' }, '跳过，不朗读'),
-        ...listVoices().map(v => h('option', { value: v.id, selected: value === v.id }, `${v.name}（${v.provider === 'fish' ? 'Fish' : '兼容'}）`)),
+        ...listVoices().map(v => h('option', { value: v.id, selected: value === v.id }, voiceLabelFor(v))),
     );
     el.addEventListener('change', () => {
         setRoleChoice(cast, role, el.value === DEFAULT ? undefined : el.value === SKIP ? '' : el.value);
         onChange?.();
     });
-    return el;
+    const chosen = value === '' ? null : value === undefined ? defaultVoice() : getVoiceById(value);
+    return h('div', { class: 'stab-role-voice' }, el, chosen && button('改名', { class: 'stab-quiet', 'aria-label': `改名：${label}的声音`, onclick: () => {
+        const view = myVoicesView(chosen.id);
+        pushView(view.title, view.el, () => { view.onLeave(); onChange?.(); });
+    } }));
 }
 
 function charRow(cast, char, refresh) {

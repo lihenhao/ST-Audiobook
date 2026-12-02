@@ -5,7 +5,7 @@ import { DEFAULT_PREVIEW_TEXT, getSettings, saveSettings } from '../settings.js'
 import { FISH_MODELS, getVoice, listModels as listFishModels, listMyVoices, parseVoiceId, searchVoices } from '../tts/fish.js';
 import { describeTtsError, PROVIDERS, synthesize } from '../tts/index.js';
 import { isLatent, listModels as listOpenAiModels, listVoices as listOpenAiVoices, normalizeBase, parseVoice } from '../tts/openai.js';
-import { listVoices, addVoice, updateVoice, removeVoice, setDefaultVoice, serviceName, genderLabel } from '../voices.js';
+import { listVoices, addVoice, updateVoice, removeVoice, setDefaultVoice, serviceName, genderLabel, voiceLabelFor } from '../voices.js';
 import { isAbort, uuid } from '../util.js';
 import { button, clear, field, h, icon } from './dom.js';
 import { buildKeyField } from './key-field.js';
@@ -245,10 +245,10 @@ function fishVoicePicker(onPick) {
     return { el, onLeave: () => player.stop() };
 }
 
-function myVoicesView() {
+export function myVoicesView(focusId = '') {
     const list = h('div', { class: 'stab-voice-list' });
     const status = h('small', { class: 'stab-status' });
-    const name = h('input', { class: 'text_pole stab-input', placeholder: '新声音的名字（可不填）' });
+    const name = h('input', { class: 'text_pole stab-input', placeholder: '自定义别名（可不填）', 'aria-label': '新声音的自定义别名' });
     const gender = select([{ id: '', label: '不指定性别' }, { id: 'f', label: '女声' }, { id: 'm', label: '男声' }], '', () => {});
     const addCurrent = provider => {
         const cfg = cfgOf(provider);
@@ -256,34 +256,42 @@ function myVoicesView() {
             setStatus(status, `${serviceName(provider)} 还没有填写音色。`, 'error');
             return;
         }
-        const result = addVoice({ provider, voice: cfg.voice, name: name.value.trim() || cfg.voiceTitle || cfg.voice, gender: gender.value });
-        setStatus(status, result.added ? `已加入「我的声音」：${result.voice.name}` : '这个声音已经在列表里了。', result.added ? 'ok' : '');
+        const result = addVoice({ provider, voice: cfg.voice, alias: name.value.trim(), sourceTitle: provider === 'fish' ? (cfg.voiceTitle || '').split(' · ')[0] : '', gender: gender.value });
+        setStatus(status, result.added ? `已加入「我的声音」：${voiceLabelFor(result.voice)}` : '这个声音已经在列表里了。', result.added ? 'ok' : '');
         name.value = '';
         render();
     };
+    let editing = focusId;
     const render = () => {
         clear(list);
         const voices = listVoices();
         if (!voices.length) list.append(h('small', { class: 'stab-hint' }, '还没有保存声音。先在上面的服务卡填好音色，再点下面的按钮加入。'));
         for (const v of voices) {
-            const title = h('input', { class: 'text_pole stab-input', value: v.name, 'aria-label': `声音名称 ${v.name}` });
-            title.addEventListener('change', () => updateVoice(v.id, { name: title.value }));
+            const isEditing = editing === v.id;
+            const title = h('input', { class: 'text_pole stab-input', value: v.alias, 'aria-label': '声音自定义别名', maxlength: 40, placeholder: '不填则使用服务原名或音色 ID' });
+            const saveAlias = () => { updateVoice(v.id, { alias: title.value }); editing = ''; render(); };
+            title.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) saveAlias(); });
+            const rename = button('改名', { onclick: () => { editing = v.id; render(); list.querySelector('input')?.focus(); } });
             const isDefault = getSettings().defaultVoice === v.id;
             const genderEdit = select([{ id: '', label: '不指定性别' }, { id: 'f', label: '女声' }, { id: 'm', label: '男声' }], v.gender, value => updateVoice(v.id, { gender: value }));
             const makeDefault = button(isDefault ? '当前默认' : '设为默认', { disabled: isDefault, onclick: () => { setDefaultVoice(v.id); render(); } });
             const remove = button('删除', { class: 'stab-quiet', onclick: () => {
-                if (confirm(`删除「${v.name}」？使用它的角色将改用默认声音。`)) { removeVoice(v.id); render(); }
+                if (confirm(`删除「${voiceLabelFor(v)}」？使用它的角色将改用默认声音。`)) { removeVoice(v.id); render(); }
             } });
             const preview = previewButton(v.provider, () => v.voice);
-            list.append(h('div', { class: 'stab-card stab-item' }, title,
-                h('small', { class: 'stab-hint' }, `${serviceName(v.provider)} · ${v.voice} · ${genderLabel(v.gender) || '未指定'}`),
+            list.append(h('div', { class: 'stab-card stab-item' },
+                h('div', { class: 'stab-row' }, h('strong', { class: 'stab-voice-name' }, voiceLabelFor(v)), !isEditing && rename),
+                h('small', { class: 'stab-hint' }, `服务原名：${v.sourceTitle || '未提供'} · ${serviceName(v.provider)}`),
+                h('small', { class: 'stab-hint' }, `音色 ID：${v.voice} · ${genderLabel(v.gender) || '未指定性别'}`),
+                isEditing && h('div', { class: 'stab-view' }, field('自定义别名', title), h('div', { class: 'stab-actions' },
+                    button('保存别名', { onclick: saveAlias }), button('取消', { onclick: () => { editing = ''; render(); } }))),
                 genderEdit, h('div', { class: 'stab-actions' }, preview, makeDefault, remove)));
 
         }
     };
     render();
-    return { el: h('div', { class: 'stab-view' },
-        h('small', { class: 'stab-hint' }, '这里保存的是声音名称和音色 ID，不保存 API Key。以后给角色选声音时可以直接切换。'),
+    return { title: '我的声音', el: h('div', { class: 'stab-view' },
+        h('small', { class: 'stab-hint' }, '别名由你设置，留空也可以。改名不会改变音色 ID 或角色绑定。'),
         field('添加当前音色', h('div', { class: 'stab-row' }, name, gender)),
         h('div', { class: 'stab-actions' }, button('加入当前 Fish 音色', { onclick: () => addCurrent('fish') }), button('加入当前兼容音色', { onclick: () => addCurrent('openai') })),
         status,
@@ -491,7 +499,6 @@ function openAiCard() {
     );
 }
 
-/** Home view of the panel for this release: speech service settings and preview. */
 export function buildTtsView() {
     const s = getSettings().tts;
     const radios = Object.values(PROVIDERS).map(p => h('label', { class: 'stab-seg' },

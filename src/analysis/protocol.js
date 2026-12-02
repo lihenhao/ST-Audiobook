@@ -1,7 +1,7 @@
 // Labeling protocol between the plugin and the analysis model.
 // The model only sees numbered units and answers one line per unit: n|type|speaker|tone.
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 3;
 
 export const TYPES = /** @type {const} */ (['N', 'D', 'T', 'Q', 'S']);
 
@@ -14,14 +14,14 @@ N：旁白、叙述、动作和神态描写
 D：角色说出口的话（对话、喊话、自言自语、电话里的话）
 T：角色心里想的话（心声、内心独白）
 Q：带引号但没有人在说话，比如强调的词、引用的说法、外号、称呼、书名、招牌
-S：不该读出来的内容，比如状态栏、数值面板、系统提示、OOC、作者的话
+S：不该读出来的内容，比如模型思维链或推理草稿（不是角色心声）、状态栏、数值面板、系统提示、OOC、作者的话
 
 【说话人】
 - D 和 T 必须写说话人，N、Q、S 写 -
 - 用户扮演的角色写"你"
 - 角色表里有的人，写角色表里的名字；文中用的是昵称、简称、译名、代词时，换成角色表里对应的名字
 - 根据动作描写、称呼、对话轮次和代词判断
-- 判断不出来就写 ?，不要猜
+- 不要默认把引号里的话算给主角。尤其有多个说话人时，先核对称呼和紧邻的动作描写。判断不出来就写 ?，不要猜
 - 角色表里没有的人，写他在文中的名字
 
 【语气】只给 D 和 T 写，用 1~3 个英文单词描述说话的语气，例如 teasing、gentle、angry、whispering、sobbing、cold；没有明显语气写 -
@@ -54,8 +54,9 @@ export function renderSegments(seg) {
  * @param {RosterEntry[]} args.roster characters known for this chat, without the user
  * @param {string} [args.userName] the user's persona name
  * @param {string} [args.before] tail of the previous message, used only for context
+ * @param {boolean} [args.review] run a fresh check of the types and speakers
  */
-export function buildLabelMessages({ seg, roster, userName, before }) {
+export function buildLabelMessages({ seg, roster, userName, before, review = false }) {
     const lines = ['【角色表】'];
     const userAlias = userName && userName !== USER_SPEAKER ? `，文中也可能叫"${userName}"` : '';
     lines.push(`- 你（用户扮演的角色${userAlias}）`);
@@ -67,6 +68,7 @@ export function buildLabelMessages({ seg, roster, userName, before }) {
     if (before?.trim()) {
         lines.push('', '【上文结尾】（只用来理解上下文，不要标注）', before.trim());
     }
+    if (review) lines.push('', '【复核】重新判断每段的类型与归属。重点核对哪些话真的说出口，不要把被称呼的人误当成说话人；没有足够线索就填 ?。');
     lines.push('', `【正文】共 ${seg.units.length} 个片段`, renderSegments(seg));
     return [
         { role: 'system', content: SYSTEM_PROMPT },

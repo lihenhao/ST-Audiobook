@@ -137,6 +137,7 @@ function render() {
     titleEl.textContent = top.title;
     backBtn.hidden = views.length <= 1;
     bodyEl.append(top.el);
+    top.onShow?.();
     bodyEl.scrollTop = 0;
 }
 
@@ -155,7 +156,7 @@ export function openPanel() {
     if (!panel) return;
     if (!views.length && homeFactory) {
         const home = homeFactory();
-        views.push({ title: home.title, el: home.el, onLeave: home.onLeave });
+        views.push(home);
         render();
     }
     panel.hidden = false;

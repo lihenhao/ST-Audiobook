@@ -56,8 +56,9 @@ export function unlock() {
 /**
  * Plays a Blob or a URL. Resolves with 'ended' or 'stopped'.
  * @param {Blob|string} source
+ * @param {() => void} [onStart]
  */
-export function play(source) {
+export function play(source, onStart) {
     stop();
     const a = element();
     if (source instanceof Blob) {
@@ -79,7 +80,7 @@ export function play(source) {
         finish = () => done(resolve, 'stopped');
         a.onended = () => done(resolve, 'ended');
         a.onerror = () => done(reject, new Error('这段音频无法播放'));
-        a.play().catch(err => {
+        a.play().then(() => { if (!settled) onStart?.(); }).catch(err => {
             if (err?.name === 'AbortError') return;
             const msg = err?.name === 'NotAllowedError' ? '浏览器拦住了自动播放，请再点一次播放' : `播放失败：${err?.message ?? err}`;
             done(reject, new Error(msg));
