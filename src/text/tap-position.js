@@ -1,8 +1,10 @@
 import { buildMask } from './segment.js';
 
-const FORMATTING = /<!--[^]*?(?:-->|$)|<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\/?>|!?\[(?=[^\]\n]+\]\([^\n]*?\))|\]\([^\n]*?\)|^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|(?:[-+*]|\d+[.)])[ \t]+)|[*_~`]+|\\(?=[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~])/gm;
+const FORMATTING = /<!--[\s\S]*?(?:-->|$)|<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\/?>|!?\[(?=[^\]\n]+\]\([^\n]*?\))|\]\([^\n]*?\)|^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|(?:[-+*]|\d+[.)])[ \t]+)|[*_~`]+|\\(?=[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~])/gm;
 const ENTITIES = /&(?:#x([a-f0-9]+)|#(\d+)|(amp|lt|gt|quot|apos|nbsp));/gi;
 const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+const graphemeSegmenter = globalThis.Intl?.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+const sentenceSegmenter = globalThis.Intl?.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'sentence' }) : null;
 
 function decodeEntity(match) {
     const n = match[1] ? parseInt(match[1], 16) : Number(match[2]);
@@ -10,73 +12,195 @@ function decodeEntity(match) {
     return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : match[0];
 }
 
-function canonical(text) {
-    return text.replace(/\s+/gu, '').replace(/[‘’]/g, "'");
+function graphemes(text) {
+    if (graphemeSegmenter) return [...graphemeSegmenter.segment(text)];
+    return [...text.matchAll(/(?:\P{M}\p{M}*|\p{M}+)/gu)].map(m => ({ segment: m[0], index: m.index }));
 }
 
-function project(raw, excluded) {
+function canonical(text) {
+    return String(text ?? '').normalize('NFC').replace(/\s+/gu, '').replace(/[‘’]/g, "'");
+}
+
+function canonicalPosition(text, at) {
+    const position = Math.max(0, Math.min(text.length, Number(at) || 0));
+    const parts = graphemes(text);
+    let selected = parts.find(part => position < part.index + part.segment.length);
+    if (selected && /^\s+$/u.test(selected.segment)) {
+        const visible = parts.filter(part => !/^\s+$/u.test(part.segment));
+        selected = visible.reduce((best, part) => {
+            const distance = position < part.index ? part.index - position : position >= part.index + part.segment.length ? position - part.index - part.segment.length + 1 : 0;
+            const bestDistance = best ? (position < best.index ? best.index - position : position >= best.index + best.segment.length ? position - best.index - best.segment.length + 1 : 0) : Infinity;
+            return distance < bestDistance ? part : best;
+        }, null);
+    }
+    return selected ? canonical(text.slice(0, selected.index)).length : canonical(text).length;
+}
+
+function project(raw, excluded, preserveWhitespace = false) {
     const syntax = new Uint8Array(raw.length);
     for (const m of raw.matchAll(FORMATTING)) syntax.fill(1, m.index, m.index + m[0].length);
     const entities = new Map([...raw.matchAll(ENTITIES)].map(m => [m.index, m]));
-    const offsets = [];
-    let text = '';
-    for (let i = 0; i < raw.length; i++) {
-        if (syntax[i] || excluded?.[i]) continue;
+    let sourceText = '';
+    const sourceOffsets = [];
+    const sourceEnds = [];
+    for (let i = 0; i < raw.length;) {
+        if (syntax[i] || excluded?.[i]) { i++; continue; }
         const entity = entities.get(i);
-        const value = canonical(entity ? decodeEntity(entity) : raw[i]);
-        text += value;
-        for (let j = 0; j < value.length; j++) offsets.push(i);
-        if (entity) i += entity[0].length - 1;
+        const width = entity ? entity[0].length : (raw.codePointAt(i) > 0xffff ? 2 : 1);
+        const value = entity ? decodeEntity(entity) : raw.slice(i, i + width);
+        sourceText += value;
+        for (let j = 0; j < value.length; j++) {
+            sourceOffsets.push(i);
+            sourceEnds.push(i + width);
+        }
+        i += width;
     }
-    return { text, offsets };
+
+    let text = '';
+    const offsets = [];
+    const ends = [];
+    for (const part of graphemes(sourceText)) {
+        const value = part.segment.normalize('NFC');
+        const start = sourceOffsets[part.index];
+        const end = sourceEnds[part.index + part.segment.length - 1];
+        for (const ch of value) {
+            if (!preserveWhitespace && /\s/u.test(ch)) continue;
+            const normalized = preserveWhitespace ? ch : ch === '‘' || ch === '’' ? "'" : ch;
+            text += normalized;
+            for (let j = 0; j < normalized.length; j++) {
+                offsets.push(start);
+                ends.push(end);
+            }
+        }
+    }
+    return { text, offsets, ends };
 }
 
-function findOffset(source, { block, at, full, fullAt }) {
-    if (full && source.text === canonical(full)) return source.offsets[canonical(full.slice(0, fullAt)).length];
-    const key = canonical(block);
-    if (!key || !canonical(block[at] ?? '')) return;
+/** Maps canonical visible text to inclusive/exclusive raw UTF-16 offsets. */
+export function projectReadingText(raw, opts = {}) {
+    const text = String(raw ?? '');
+    return project(text, buildMask(text, opts));
+}
+
+function paragraphFor(offset, units) {
+    return units.find(u => u.start <= offset && offset < u.end)?.para;
+}
+
+function candidateBoundary(raw, source, start, length, units, excluded) {
+    const formatting = new Uint8Array(raw.length);
+    for (const match of raw.matchAll(FORMATTING)) formatting.fill(1, match.index, match.index + match[0].length);
+    const offsets = source.offsets.slice(start, start + length);
+    const paragraphs = new Set();
+    for (const offset of offsets) {
+        const paragraph = paragraphFor(offset, units);
+        if (paragraph === undefined) return 'filtered';
+        paragraphs.add(paragraph);
+    }
+    if (paragraphs.size > 1) return 'boundary';
+    for (let i = 1; i < offsets.length; i++) {
+        for (let at = offsets[i - 1] + 1; at < offsets[i]; at++) {
+            if (!formatting[at] && excluded[at]) return 'boundary';
+            if (!formatting[at] && /\S/u.test(raw[at])) {
+                const previous = offsets[i - 1];
+                const next = offsets[i];
+                if (paragraphFor(previous, units) !== paragraphFor(next, units)) return 'boundary';
+            }
+        }
+    }
+    return null;
+}
+
+function findOffset(raw, source, target, units, excluded) {
+    const key = canonical(target.block);
+    if (!key) return { reason: 'no-character' };
+    if (target.full != null && source.text === canonical(target.full) && Number.isInteger(target.fullAt) && target.fullAt >= 0 && target.fullAt < target.full.length) {
+        const fullPosition = canonicalPosition(target.full, target.fullAt);
+        const offset = source.offsets[fullPosition];
+        if (offset !== undefined && !excluded[offset] && paragraphFor(offset, units) !== undefined) return { offset };
+    }
     const index = source.text.indexOf(key);
-    if (index < 0 || source.text.indexOf(key, index + 1) >= 0) return;
-    return source.offsets[index + canonical(block.slice(0, at)).length];
+    if (index < 0) return { reason: 'not-found' };
+    if (source.text.indexOf(key, index + 1) >= 0) return { reason: 'ambiguous' };
+    const boundary = candidateBoundary(raw, source, index, key.length, units, excluded);
+    if (boundary) return { reason: boundary };
+    const position = index + canonicalPosition(target.block, target.at);
+    if (position >= index + key.length) return { reason: 'not-found' };
+    return { offset: source.offsets[position] };
 }
-
-const sentenceSegmenter = globalThis.Intl?.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'sentence' }) : null;
 
 function sentencesOf(text) {
-    if (sentenceSegmenter) return [...sentenceSegmenter.segment(text)].map(s => s.segment);
-    return text.match(/[^。！？.!?]+[。！？.!?]*[”’」』]*|[。！？.!?]+/gu) ?? [text];
+    if (sentenceSegmenter) return [...sentenceSegmenter.segment(text)].map(s => ({ segment: s.segment, index: s.index }));
+    return [...text.matchAll(/[^。！？.!?]+[。！？.!?]*[”’」』]*|[。！？.!?]+/gu)].map(m => ({ segment: m[0], index: m.index }));
 }
 
-export function locateReading(raw, opts, units, target) {
-    if (!canonical(target.block[target.at] ?? '')) return null;
+function failed(reason) { return { hit: null, reason }; }
+
+function hitResult(unit, unitIndex, sentence, sentenceIndex, sentenceStart, sentenceEnd, unitStart, unitEnd) {
+    const hit = { line: unit.n, sentence };
+    for (const [key, value] of Object.entries({ sentenceStart, sentenceEnd, sentenceIndex, unitIndex, unitStart, unitEnd })) {
+        Object.defineProperty(hit, key, { value, enumerable: false });
+    }
+    return { hit, reason: null };
+}
+
+export function locateReadingResult(raw, opts, units, target) {
+    if (!canonical(target.block ?? '')) return failed('no-character');
     const excluded = buildMask(raw, opts);
     const complete = project(raw);
-    let offset = findOffset(complete, target);
-    if (offset === undefined) {
+    let found = findOffset(raw, complete, target, units, excluded);
+    if (found.offset === undefined) {
         const filtered = project(raw, excluded);
         const visible = canonical(target.full ?? '');
         if (filtered.text === visible && (opts?.filterMode === 'include' || filtered.text !== complete.text)) {
-            offset = findOffset(filtered, target);
+            const alternate = findOffset(raw, filtered, target, units, excluded);
+            if (alternate.offset !== undefined || found.reason === 'not-found' || found.reason === 'filtered') found = alternate;
         }
     }
-    if (offset === undefined || excluded[offset]) return null;
-    const unit = units.find(u => u.start <= offset && offset < u.end);
-    if (!unit) return null;
-    const inTranslation = unit.tr && unit.tr.start !== unit.start && offset >= unit.tr.start;
+    if (found.offset === undefined) return failed(found.reason ?? 'not-found');
+    const offset = found.offset;
+    if (excluded[offset]) return failed('filtered');
+    const unitIndex = units.findIndex(u => u.start <= offset && offset < u.end);
+    if (unitIndex < 0) return failed('filtered');
+    const unit = units[unitIndex];
+    const inTranslation = unit.tr && unit.tr.start !== unit.start && offset >= unit.tr.start && offset < unit.tr.end;
     const text = inTranslation ? unit.tr.text : unit.text;
-    const sentences = sentencesOf(text);
-    if (sentences.length === 1) return { line: unit.n, sentence: text };
-    const start = inTranslation ? unit.tr.start : unit.start;
-    const end = inTranslation ? unit.tr.end : unit.end;
-    const local = project(raw.slice(start, end), excluded.slice(start, end));
+    const unitStart = inTranslation ? unit.tr.start : unit.start;
+    const unitEnd = inTranslation ? unit.tr.end : unit.end;
+    const local = project(raw.slice(unitStart, unitEnd), excluded.slice(unitStart, unitEnd));
     const key = project(text).text;
     const base = local.text.indexOf(key);
-    const position = local.offsets.indexOf(offset) - base;
-    if (!key || base < 0 || local.text.indexOf(key, base + 1) >= 0 || position < 0 || position >= key.length) return null;
-    let consumed = 0;
-    for (const sentence of sentences) {
-        consumed += project(sentence).text.length;
-        if (position < consumed) return { line: unit.n, sentence: sentence.trim() };
+    if (!key || base < 0 || local.text.indexOf(key, base + 1) >= 0) return failed('not-found');
+    const mapped = local.offsets.indexOf(offset - unitStart);
+    if (mapped < 0) return failed('filtered');
+    const position = Math.max(0, Math.min(key.length - 1, mapped - base));
+    const sentences = sentencesOf(text);
+
+    for (let sentenceIndex = 0; sentenceIndex < sentences.length; sentenceIndex++) {
+        const item = sentences[sentenceIndex];
+        const sentence = item.segment.trim();
+        const leading = item.segment.length - item.segment.trimStart().length;
+        const start = canonical(text.slice(0, item.index)).length + canonical(item.segment.slice(0, leading)).length;
+        const length = canonical(sentence).length;
+        const end = start + length;
+        if (position < start || position >= end) continue;
+        if (!sentence || start + base >= local.offsets.length || end + base > local.offsets.length) return failed('not-found');
+        const sentenceStart = unitStart + local.offsets[base + start];
+        const sentenceEnd = unitStart + local.ends[base + end - 1];
+        return hitResult(unit, unitIndex, sentence, sentenceIndex, sentenceStart, sentenceEnd, unitStart, unitEnd);
     }
-    return null;
+    return failed('not-found');
+}
+
+export function locateReading(raw, opts, units, target) {
+    return locateReadingResult(raw, opts, units, target).hit;
+}
+
+export function tapFailureMessage(reason) {
+    return ({
+        'no-character': '没点到可定位的正文字符，请再点句子中间。',
+        filtered: '这句在正文过滤范围外，当前不会朗读。',
+        boundary: '点击内容跨越了段落或过滤区域，请在同一段落内点句子中间。',
+        ambiguous: '页面上有多处相同文字，暂时无法确认这一处；请点更具体的词。',
+        'not-found': '页面显示的文字和回复原文不一致，暂时无法确认这一句。',
+    })[reason] ?? '这段文字暂时无法定位，请点同一段落中的具体词语。';
 }

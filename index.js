@@ -9,7 +9,8 @@ import { buildLinesView, playbackControls } from './src/ui/lines-view.js';
 import { analyzeInBackground, cancelAll, pruneStore } from './src/analysis/engine.js';
 import { clearRecentPlayback, discardStalePlayback, isReading, latestReplyId, readMessage, readerBus, readingState, recentPlayback, stopReading, toggleReplyReading } from './src/reader.js';
 import { button, h, icon } from './src/ui/dom.js';
-import { closePanel, mountFloat, openPanel, pushView, resetFabPosition, setFabStatus, setFabVisible } from './src/ui/float.js';
+import { closePanel, mountFloat, openPanel, pushView, resetFabPosition, setFabStatus, setFabTapStatus, setFabVisible } from './src/ui/float.js';
+import { mountCacheMarkers } from './src/ui/cache-markers.js';
 import { buildTtsView } from './src/ui/tts-view.js';
 import { buildReadingView } from './src/ui/reading-view.js';
 import { buildFilterView } from './src/ui/filter-view.js';
@@ -18,7 +19,7 @@ import { installTapReading } from './src/ui/tap-reading.js';
 import { sideLabel, sideReady } from './src/analysis/side-model.js';
 import { ctx, toast } from './src/util.js';
 
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 
 function openView(factory) {
     const view = factory();
@@ -156,6 +157,7 @@ function installMessageButtons() {
     const chat = document.getElementById('chat');
     if (!chat) return;
     installTapReading(chat);
+    mountCacheMarkers(chat);
     const buttons = new WeakMap();
     let lastActive;
     function paint(btn, state, id) {
@@ -169,14 +171,10 @@ function installMessageButtons() {
     }
     let fabErrorTimer;
     let fabErrorActive = false;
+    readerBus.on('tap', detail => setFabTapStatus(detail));
     readerBus.on('state', state => {
-        if (state.state === 'idle') {
-            if (!fabErrorActive) setFabStatus(state);
-        } else {
-            clearTimeout(fabErrorTimer);
-            fabErrorActive = false;
-            setFabStatus(state);
-        }
+        setFabStatus(state);
+        if (state.tapId) setFabTapStatus({ ...state, state: state.state === 'analyzing' ? 'analyzing' : state.state === 'synthesizing' ? 'synthesizing' : state.state === 'playing' ? 'playing' : state.state });
         if (lastActive) paint(lastActive, { state: 'idle' });
         lastActive = state.mesId == null ? null : buttons.get(ctx().chat?.[state.mesId]);
         if (lastActive) paint(lastActive, state, state.mesId);

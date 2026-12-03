@@ -1,6 +1,8 @@
 /* ST-Audiobook. Every selector is prefixed with stab- so nothing leaks into SillyTavern's own UI. */
 
 .stab-fab[hidden],
+.stab-fab-status[hidden],
+.stab-fab-tap-status[hidden],
 .stab-panel[hidden],
 .stab-panel [hidden],
 .stab-drawer-content [hidden] {
@@ -66,6 +68,48 @@
 .stab-fab-status.stab-fab-error { border-color: #d45b5b; }
 .stab-fab-status.stab-fab-playing { color: var(--SmartThemeQuoteColor, #e0a050); }
 .stab-fab-status.stab-fab-synthesizing { animation: stab-pulse 1s ease-in-out infinite alternate; }
+
+.stab-fab-tap-status {
+    position: fixed;
+    z-index: 3005;
+    max-width: min(280px, calc(100vw - 64px));
+    padding: 7px 10px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+    border-radius: 10px;
+    background: var(--SmartThemeBlurTintColor, rgba(30, 30, 30, 0.95));
+    color: var(--SmartThemeBodyColor, #ddd);
+    box-shadow: 0 2px 8px var(--SmartThemeShadowColor, rgba(0, 0, 0, 0.4));
+    font-size: 12px;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+    transform: translateY(calc(-50% + 38px));
+}
+
+.stab-fab-tap-status.stab-tap-playing,
+.stab-fab-tap-status.stab-tap-ready { color: var(--SmartThemeQuoteColor, #e0a050); }
+.stab-fab-tap-status.stab-tap-failed { border-color: #d45b5b; }
+
+::highlight(stab-cached) {
+    background-color: rgba(224, 160, 80, 0.12);
+    text-decoration: underline dashed 1px var(--SmartThemeQuoteColor, #e0a050);
+    text-underline-offset: 3px;
+}
+
+/* Attached outside .mes_text when the CSS Highlight API is unavailable. */
+.stab-cache-marker {
+    display: block;
+    width: fit-content;
+    margin: 2px 0 0 auto;
+    padding: 0 4px;
+    border-inline-start: 2px solid var(--SmartThemeQuoteColor, #e0a050);
+    color: var(--SmartThemeQuoteColor, #e0a050);
+    font-size: 11px;
+    line-height: 1.4;
+    opacity: 0.8;
+    pointer-events: none;
+    user-select: none;
+}
 
 @keyframes stab-pulse {
     to { opacity: 0.45; }
@@ -260,6 +304,46 @@
 
 .stab-textarea {
     resize: vertical;
+}
+
+.stab-grammar-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.stab-grammar-controls .menu_button {
+    width: auto;
+    min-width: max-content;
+    min-height: 40px;
+    white-space: nowrap;
+    flex: 0 0 auto;
+    padding-inline: 12px;
+}
+
+.stab-grammar-pending-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 12px;
+    padding: 20px;
+    background: rgba(0, 0, 0, 0.72);
+    text-align: center;
+}
+
+.stab-grammar-pending-overlay:not([hidden]) {
+    display: flex !important;
+}
+
+@media (max-width: 430px) {
+    .stab-grammar-controls .menu_button {
+        flex: 1 1 auto;
+    }
 }
 
 .stab-grammar-view {

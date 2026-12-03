@@ -41,5 +41,7 @@ export function buildReadingView() {
     return { title: '朗读偏好', el: h('div', { class: 'stab-view' },
         field('回复旁的耳机', mode, '选择会自动保存；开启新回复自动朗读时，也会沿用这个偏好。'), choice,
         toggle('tapToRead', '点原文听', '收起面板后轻点正文，只读那一句，不受全条朗读偏好限制。'),
+        toggle('ignorePunctuation', '忽略标点和格式', '英语检查默认跳过标点、大小写及格式建议；保留影响语法的撇号和缩写修正。'),
+        toggle('showCachedMarkers', '显示就绪标记', '显示已就绪内容的被动标记；不影响播放或缓存。'),
         toggle('autoplay', '新回复自动朗读', '打开后，之后收到的新回复按以上偏好播放。')) };
 }

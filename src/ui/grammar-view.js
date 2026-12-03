@@ -1,5 +1,6 @@
 import { complete, describeSideError, sideConfigured } from '../analysis/side-model.js';
-import { buildGrammarMessages, canApplyGrammarDraft, parseGrammar, applyGrammarIssues, grammarIssueListState } from '../grammar/protocol.js';
+import { getSettings, saveSettings } from '../settings.js';
+import { buildGrammarMessages, buildGrammarRepairMessages, canApplyGrammarDraft, parseGrammar, applyGrammarIssues, grammarIssueListState } from '../grammar/protocol.js';
 import { ctx } from '../util.js';
 import { h } from './dom.js';
 import { buildAnalysisView } from './analysis-view.js';
@@ -42,21 +43,22 @@ function paragraphContext(text, index) {
     return paragraphs[index] ?? '';
 }
 
-function issueList(text, issues, selected, onChange, resultState) {
+function issueList(text, issues, selected, onChange, resultState, rejectedCount = 0) {
     const list = h('div', { class: 'stab-grammar-issues', 'aria-label': '英语检查建议' });
-    const listState = grammarIssueListState(resultState, issues.length);
+    const listState = grammarIssueListState(resultState, issues.length, rejectedCount);
     if (listState === 'pending') {
         list.append(h('p', { class: 'stab-hint' }, '等待检查结果。'));
         return list;
     }
     if (listState === 'error') {
-        list.append(h('p', { class: 'stab-hint' }, '检查未完成；请修正问题后重新检查。'));
+        list.append(h('p', { class: 'stab-hint' }, '检查结果无效；未能可靠定位建议，不能视为无错误。'));
         return list;
     }
     if (listState === 'clean') {
-        list.append(h('p', { class: 'stab-hint' }, '未发现明确的语法、拼写或标点错误。'));
+        list.append(h('p', { class: 'stab-hint' }, '未发现明确的语法、用词或拼写错误。'));
         return list;
     }
+    if (rejectedCount) list.append(h('p', { class: 'stab-hint' }, `另有 ${rejectedCount} 处建议无法可靠定位，已忽略。`));
 
     const groups = new Map();
     for (let i = 0; i < issues.length; i++) {
@@ -106,9 +108,23 @@ export async function openGrammarReview() {
     const issuesBox = h('div', { class: 'stab-grammar-results' });
     const preview = h('div', { class: 'stab-grammar-preview', 'aria-label': '采用所选建议后的草稿预览' });
     const status = h('small', { class: 'stab-grammar-status', 'aria-live': 'polite' });
-    let checkButton, selectAllButton, applyButton;
-    const controls = h('div', { class: 'stab-grammar-controls' },
-        checkButton = h('button', { type: 'button', class: 'menu_button', onclick: () => void check() }, '重新检查'),
+    const ignoreFormattingCheckbox = h('input', {
+        type: 'checkbox',
+        checked: getSettings().reading.ignorePunctuation !== false,
+        'aria-label': '忽略标点和格式建议',
+    });
+    const ignoreFormattingLabel = h('label', { class: 'stab-grammar-formatting-option' }, ignoreFormattingCheckbox, ' 忽略标点和格式');
+    const pendingText = h('p', { 'aria-live': 'polite', style: { margin: '0', fontSize: '1.1em', fontWeight: '600' } }, '正在检查… 已用 0 秒');
+    let checkButton, selectAllButton, applyButton, overlayCancelButton;
+    const pendingOverlay = h('div', { class: 'stab-grammar-pending-overlay', hidden: true, style: {
+        position: 'relative', inset: 'auto', zIndex: 'auto', display: 'none', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: '12px',
+        maxWidth: '420px', margin: '12px auto', padding: '18px', border: '1px solid var(--SmartThemeBorderColor, #777)',
+        borderRadius: '8px', background: 'var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.12))', textAlign: 'center',
+    } });
+    overlayCancelButton = h('button', { type: 'button', class: 'menu_button', onclick: () => cancelCheck() }, '取消检查');
+    pendingOverlay.append(pendingText, overlayCancelButton);
+    const controls = h('div', { class: 'stab-grammar-controls', style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+        checkButton = h('button', { type: 'button', class: 'menu_button', onclick: () => void check() }, '检查'),
         selectAllButton = h('button', { type: 'button', class: 'menu_button', onclick: () => {
             if (!hasCurrentResult()) return;
             selected = issues.map(() => true);
@@ -116,14 +132,15 @@ export async function openGrammarReview() {
         } }, '全部采用'),
         applyButton = h('button', { type: 'button', class: 'menu_button', onclick: () => apply() }, '应用所选修改到输入框'),
     );
-    const content = h('div', { class: 'stab-grammar-view' },
-        h('p', { class: 'stab-hint' }, '这里只检查明确的语法、用词、拼写和标点错误，不主动润色。勾选你认可的修改后，再应用回输入框；最终发送仍由酒馆原来的发送按钮完成。'),
-        h('label', { class: 'stab-field-label' }, '原文（可直接修改后重新检查）'), editor,
+    const content = h('div', { class: 'stab-grammar-view', style: { position: 'relative' } },
+        status,
+        pendingOverlay,
+        ignoreFormattingLabel,
         controls,
+        h('label', { class: 'stab-field-label' }, '原文（可直接修改后重新检查）'), editor,
         h('div', { class: 'stab-grammar-section-title' }, '原文标记（点击标记可切换是否采用）'), marked,
         h('div', { class: 'stab-grammar-section-title' }, '修改建议'), issuesBox,
         h('div', { class: 'stab-grammar-section-title' }, '应用所选后的预览'), preview,
-        status,
     );
     // Keep button keyboard activation native while avoiding the host Popup's Enter/Escape result path.
     controls.addEventListener('keydown', event => {
@@ -133,6 +150,7 @@ export async function openGrammarReview() {
     let popup;
     let original = originalDraft;
     let issues = [];
+    let rejectedCount = 0;
     let selected = [];
     let request;
     let sequence = 0;
@@ -141,6 +159,7 @@ export async function openGrammarReview() {
     let closed = false;
     let draftChanged = false;
     let chatChanged = false;
+    let applyingDraft = false;
     let lastDraftValue = draft.value;
     let chatListener;
 
@@ -164,11 +183,11 @@ export async function openGrammarReview() {
             if (!currentResult) return;
             selected[i] = value;
             render();
-        }, currentResult ? 'checked' : resultState));
+        }, currentResult ? 'checked' : resultState, currentResult ? rejectedCount : 0));
         const chosen = currentResult ? activeIssues.filter((_, i) => activeSelection[i]) : [];
         preview.replaceChildren(document.createTextNode(currentResult ? applyGrammarIssues(current, chosen) : current));
         selectAllButton.disabled = !currentResult || !issues.length;
-        applyButton.disabled = !currentResult;
+        applyButton.disabled = !currentResult || (rejectedCount > 0 && !activeIssues.length);
     };
 
     const detachChatListener = () => {
@@ -182,6 +201,8 @@ export async function openGrammarReview() {
         if (closed) return;
         sequence++;
         request?.abort();
+        request = null;
+        hidePendingOverlay();
         checkedText = null;
         resultState = 'error';
         issues = [];
@@ -190,7 +211,7 @@ export async function openGrammarReview() {
         setStatus(status, message, 'error');
     };
     const onDraftChange = () => {
-        if (draft.value === lastDraftValue) return;
+        if (applyingDraft || draft.value === lastDraftValue) return;
         lastDraftValue = draft.value;
         draftChanged = true;
         cancelForScopeChange('输入框草稿已更改；当前检查已取消，不能覆盖新草稿。');
@@ -201,9 +222,47 @@ export async function openGrammarReview() {
         sequence++;
         request?.abort();
         request = null;
+        hidePendingOverlay();
         detachChatListener();
         draft.removeEventListener('input', onDraftChange);
         draft.removeEventListener('change', onDraftChange);
+    };
+
+    let pendingTimer = null;
+    let pendingStartedAt = 0;
+
+    function hidePendingOverlay() {
+        clearInterval(pendingTimer);
+        pendingTimer = null;
+        pendingOverlay.hidden = true;
+        pendingOverlay.style.display = 'none';
+    }
+
+    const showPendingOverlay = () => {
+        clearInterval(pendingTimer);
+        pendingStartedAt = Date.now();
+        const update = () => {
+            pendingText.textContent = `正在检查… 已用 ${Math.floor((Date.now() - pendingStartedAt) / 1000)} 秒`;
+        };
+        update();
+        pendingOverlay.hidden = false;
+        pendingOverlay.style.display = 'flex';
+        pendingTimer = setInterval(update, 1000);
+    };
+
+    const cancelCheck = () => {
+        if (!request) return;
+        sequence++;
+        request.abort();
+        request = null;
+        hidePendingOverlay();
+        checkedText = null;
+        resultState = 'error';
+        issues = [];
+        rejectedCount = 0;
+        selected = [];
+        render();
+        setStatus(status, '检查已取消。');
     };
 
     const check = async () => {
@@ -212,6 +271,7 @@ export async function openGrammarReview() {
         checkedText = null;
         resultState = 'pending';
         issues = [];
+        rejectedCount = 0;
         selected = [];
         render();
         request?.abort();
@@ -229,11 +289,19 @@ export async function openGrammarReview() {
             setStatus(status, '输入框草稿或聊天已变化；请关闭此窗口并重新打开审核。', 'error');
             return;
         }
+        const ignoreFormatting = ignoreFormattingCheckbox.checked;
+        const parserOptions = { ignoreFormatting };
         setStatus(status, '正在检查…');
+        showPendingOverlay();
         try {
-            const result = await complete(buildGrammarMessages(text), { signal: run.signal, maxTokens: 1800, timeout: 90000 });
+            let result = await complete(buildGrammarMessages(text, { ignoreFormatting }), { signal: run.signal, maxTokens: 1800, timeout: 90000 });
             if (run.signal.aborted || token !== sequence || closed || draftChanged || chatChanged || editor.value !== text) return;
-            const parsed = parseGrammar(result.content, text);
+            let parsed = parseGrammar(result.content, text, parserOptions);
+            if (!parsed) {
+                result = await complete(buildGrammarRepairMessages(text, result.content, { ignoreFormatting }), { signal: run.signal, maxTokens: 1800, timeout: 90000 });
+                if (run.signal.aborted || token !== sequence || closed || draftChanged || chatChanged || editor.value !== text) return;
+                parsed = parseGrammar(result.content, text, parserOptions);
+            }
             if (!parsed) throw new Error('副模型返回的批改格式无法识别。');
             if (ctx().getCurrentChatId?.() !== sourceChatId) {
                 chatChanged = true;
@@ -244,10 +312,18 @@ export async function openGrammarReview() {
             }
             checkedText = text;
             resultState = 'checked';
+            checkButton.textContent = '重新检查';
             issues = parsed.issues;
+            rejectedCount = parsed.rejectedCount;
             selected = issues.map(() => true);
             render();
-            setStatus(status, issues.length ? `发现 ${issues.length} 处建议；默认全部勾选，可逐条取消。` : '未发现明确错误。');
+            if (!issues.length && rejectedCount) {
+                setStatus(status, `检查结果无法可靠定位任何建议（${rejectedCount} 处已忽略）；不能视为无错误。`, 'error');
+            } else if (issues.length && rejectedCount) {
+                setStatus(status, `发现 ${issues.length} 处建议；另有 ${rejectedCount} 处无法可靠定位。`, 'error');
+            } else {
+                setStatus(status, issues.length ? `发现 ${issues.length} 处建议；默认全部勾选，可逐条取消。` : '未发现明确错误。');
+            }
         } catch (err) {
             if (run.signal.aborted || token !== sequence || closed) return;
             resultState = 'error';
@@ -255,17 +331,37 @@ export async function openGrammarReview() {
             setStatus(status, err?.kind ? describeSideError(err) : String(err?.message ?? err), 'error');
         } finally {
             if (request === run) request = null;
+            if (token === sequence) hidePendingOverlay();
         }
     };
     editor.addEventListener('input', () => {
         sequence++;
         request?.abort();
+        request = null;
+        hidePendingOverlay();
         checkedText = null;
         resultState = 'unchecked';
         issues = [];
         selected = [];
         render();
         setStatus(status, '草稿已修改，请重新检查。');
+    });
+
+    ignoreFormattingCheckbox.addEventListener('change', () => {
+        const reading = getSettings().reading;
+        reading.ignorePunctuation = ignoreFormattingCheckbox.checked;
+        saveSettings();
+        sequence++;
+        request?.abort();
+        request = null;
+        hidePendingOverlay();
+        checkedText = null;
+        resultState = 'unchecked';
+        issues = [];
+        rejectedCount = 0;
+        selected = [];
+        render();
+        setStatus(status, '标点和格式偏好已保存；检查结果已清除，请重新检查。');
     });
 
     const apply = () => {
@@ -282,8 +378,14 @@ export async function openGrammarReview() {
             return;
         }
         const chosen = issues.filter((_, i) => selected[i]);
-        draft.value = applyGrammarIssues(checkedText, chosen);
-        draft.dispatchEvent(new Event('input', { bubbles: true }));
+        applyingDraft = true;
+        try {
+            draft.value = applyGrammarIssues(checkedText, chosen);
+            draft.dispatchEvent(new Event('input', { bubbles: true }));
+            lastDraftValue = draft.value;
+        } finally {
+            applyingDraft = false;
+        }
         void popup.complete(1);
     };
 

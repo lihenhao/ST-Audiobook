@@ -43,6 +43,8 @@ const DEFAULTS = Object.freeze({
         skipStart: '',
         skipEnd: '',
         tapToRead: false,
+        ignorePunctuation: true,
+        showCachedMarkers: true,
     },
     analysis: {
         method: 'ai',
