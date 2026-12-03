@@ -115,6 +115,6 @@ export function buildAnalysisView() {
             h('small', { class: 'stab-hint' }, '区分对白、旁白、角色心声、引用和跳过内容。用上下文、称呼与角色别名判断说话人，不确定时标为未知。规则只发给副模型。')),
         field('识别方式', method), h('label', { class: 'stab-toggle-row' }, '新回复自动识别', auto),
         field('接口来源', source), custom, profiles, h('div', { class: 'stab-actions' }, test), status,
-        h('small', { class: 'stab-hint' }, '启用后，选定的副模型会收到过滤后的正文、少量上文和角色名。标注不会写进聊天或发给主模型。')),
+        h('small', { class: 'stab-hint' }, '台词识别会把过滤后的回复、少量上文和角色名发送给所选副模型。使用「检查输入框英语」时，只会额外发送你当前的草稿；检查不会自动发送消息，草稿不会由扩展保存。标注不会写进聊天或主模型提示词。')),
     onLeave: () => ctrl.abort() };
 }

@@ -10,7 +10,7 @@ import { filterCorrectableLines } from '../src/ui/lines-view.js';
 import { isReading, latestReplyId, readMessage, stopReading } from '../src/reader.js';
 import { segmentMessage } from '../src/text/segment.js';
 import { locateReading } from '../src/text/tap-position.js';
-import { complete, describeSideError, listSideModels } from '../src/analysis/side-model.js';
+import { complete, describeSideError, listSideModels, sideConfigured, sideReady } from '../src/analysis/side-model.js';
 import { setKey } from '../src/keys.js';
 import { addVoice, migrateVoices, updateVoice, voiceLabelFor } from '../src/voices.js';
 
@@ -268,6 +268,40 @@ test('summary tags and exact non-English markers are left out of analysis', asyn
     }
 });
 
+test('only content inside configured tags is sent for labeling', async () => {
+    const previous = {
+        method: settings.analysis.method,
+        filterMode: settings.reading.filterMode,
+        onlyTags: settings.reading.onlyTags,
+        skipTags: settings.reading.skipTags,
+        skipStart: settings.reading.skipStart,
+        skipEnd: settings.reading.skipEnd,
+    };
+    Object.assign(settings.reading, { filterMode: 'include', onlyTags: 'content', skipTags: 'status', skipStart: '', skipEnd: '' });
+    settings.analysis.method = 'ai';
+    const raw = '<status>外部状态。</status>\n<content>“只发送这句。”<status>范围内也剔除。</status></content>\n<details>外部详情。</details>';
+    putReply(raw);
+    reply = async payload => {
+        const input = payload.messages[1].content;
+        assert.match(input, /只发送这句/);
+        assert.doesNotMatch(input, /外部状态|范围内也剔除|外部详情/);
+        return { content: '1|D|主角|-' };
+    };
+    try {
+        const record = await ensureAnalysis(1);
+        assert.equal(record.by, 'ai');
+    } finally {
+        Object.assign(settings.reading, {
+            filterMode: previous.filterMode,
+            onlyTags: previous.onlyTags,
+            skipTags: previous.skipTags,
+            skipStart: previous.skipStart,
+            skipEnd: previous.skipEnd,
+        });
+        settings.analysis.method = previous.method;
+    }
+});
+
 test('inline playback resolves exact sentences and repeated visible text safely', () => {
     const raw = `**第一句。** 第二句。
 “重复。”
@@ -281,6 +315,13 @@ test('inline playback resolves exact sentences and repeated visible text safely'
     const masked = '<private>不可播放</private>可以播放。';
     const opts = { skipTags: ['private'] };
     assert.equal(locateReading(masked, opts, segmentMessage(masked, opts).units, { block: '不可播放可以播放。', at: 1, full: '不可播放可以播放。', fullAt: 1 }), null);
+    const scoped = '<status>状态内容。</status><content>正文内容。</content>';
+    const onlyContent = { filterMode: 'include', onlyTags: ['content'] };
+    const scopedUnits = segmentMessage(scoped, onlyContent).units;
+    assert.equal(locateReading(scoped, onlyContent, scopedUnits, { block: '状态内容。', at: 1, full: '状态内容。正文内容。', fullAt: 1 }), null);
+    assert.deepEqual(locateReading(scoped, onlyContent, scopedUnits, { block: '正文内容。', at: 1, full: '状态内容。正文内容。', fullAt: 8 }), { line: 1, sentence: '正文内容。' });
+    const allowedTargetOnly = locateReading(scoped, onlyContent, scopedUnits, { block: '状态内容。', at: 1, full: '状态内容。', fullAt: 1 });
+    assert.equal(allowedTargetOnly, null);
 });
 
 test('latest reply does not fall back to history while a new reply is streaming', () => {
@@ -293,6 +334,14 @@ test('latest reply does not fall back to history while a new reply is streaming'
     c.chat.pop();
     c.streamingProcessor = null;
     assert.equal(latestReplyId(), 1);
+});
+
+test('side-model setup remains available for grammar checks when reply labeling is disabled', () => {
+    const method = settings.analysis.method;
+    settings.analysis.method = 'rules';
+    assert.equal(sideConfigured(), true);
+    assert.equal(sideReady(), false);
+    settings.analysis.method = method;
 });
 
 test('direct and forwarded side model calls are separate and direct omits empty auth', async t => {

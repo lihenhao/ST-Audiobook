@@ -42,12 +42,15 @@ export function useAi() {
     return sideSettings().method === 'ai';
 }
 
-/** True when labeling with the model is chosen and enough is filled in to try. */
-export function sideReady() {
+export function sideConfigured() {
     const a = sideSettings();
-    if (a.method !== 'ai') return false;
     if (a.source === 'profile') return listProfiles().some(p => p.id === a.profileId);
     return !!normalizeUrl(a.url) && !!a.model.trim();
+}
+
+/** True when labeling with the side model is chosen and enough is filled in to try. */
+export function sideReady() {
+    return useAi() && sideConfigured();
 }
 
 export function sideLabel() {

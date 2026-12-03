@@ -46,6 +46,35 @@
     color: var(--SmartThemeQuoteColor, #e0a050);
 }
 
+.stab-fab-status {
+    position: fixed;
+    z-index: 3005;
+    max-width: min(260px, calc(100vw - 64px));
+    transform: translateY(-50%);
+    padding: 7px 10px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+    border-radius: 12px;
+    background: var(--SmartThemeBlurTintColor, rgba(30, 30, 30, 0.95));
+    color: var(--SmartThemeBodyColor, #ddd);
+    box-shadow: 0 2px 8px var(--SmartThemeShadowColor, rgba(0, 0, 0, 0.4));
+    font-size: 13px;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+}
+
+.stab-fab-status.stab-fab-error { border-color: #d45b5b; }
+.stab-fab-status.stab-fab-playing { color: var(--SmartThemeQuoteColor, #e0a050); }
+.stab-fab-status.stab-fab-synthesizing { animation: stab-pulse 1s ease-in-out infinite alternate; }
+
+@keyframes stab-pulse {
+    to { opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .stab-fab-status.stab-fab-synthesizing { animation: none; }
+}
+
 /* SillyTavern puts a transform on <html>, which makes <html> (height 0) the containing block of
    fixed elements. Anchoring with `bottom` would therefore pin the panel above the screen, so the
    panel is placed with `top` at the bottom of the viewport and lifted by its own height. */
@@ -231,6 +260,129 @@
 
 .stab-textarea {
     resize: vertical;
+}
+
+.stab-grammar-view {
+    display: grid;
+    gap: 8px;
+    min-width: min(100%, 560px);
+}
+
+.stab-grammar-editor {
+    width: 100%;
+    min-height: 120px;
+    box-sizing: border-box;
+    resize: vertical;
+    padding: 9px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.12);
+    color: inherit;
+    line-height: 1.5;
+}
+
+.stab-grammar-section-title {
+    font-weight: 600;
+    margin-top: 4px;
+}
+
+.stab-grammar-marked-wrap,
+.stab-grammar-results {
+    min-width: 0;
+    padding: 9px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
+    border-radius: 8px;
+    background: rgba(127, 127, 127, 0.06);
+}
+
+.stab-grammar-marked {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 1.6;
+}
+
+.stab-grammar-mark {
+    padding: 0 2px;
+    border-radius: 2px;
+    text-decoration: underline 2px #e36b6b;
+    text-decoration-skip-ink: none;
+    background: rgba(227, 107, 107, 0.2);
+}
+
+.stab-grammar-mark.stab-grammar-ignored {
+    opacity: 0.55;
+    text-decoration-style: dashed;
+}
+
+.stab-grammar-issues {
+    display: grid;
+    gap: 6px;
+}
+
+.stab-grammar-issue {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) minmax(140px, 0.65fr);
+    align-items: start;
+    gap: 8px;
+    padding: 7px;
+    border-radius: 7px;
+    background: rgba(127, 127, 127, 0.08);
+    cursor: pointer;
+}
+
+.stab-grammar-issue-main {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+}
+
+.stab-grammar-issue-change {
+    overflow-wrap: anywhere;
+}
+
+.stab-grammar-issue-why {
+    grid-column: 3;
+    grid-row: 1;
+    display: block;
+    min-width: 0;
+    opacity: 0.75;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+    .stab-grammar-issue {
+        grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .stab-grammar-issue-why {
+        grid-column: 2;
+        grid-row: 2;
+    }
+}
+
+.stab-grammar-preview,
+.stab-filter-preview {
+    max-height: 180px;
+    overflow: auto;
+    margin: 0;
+    padding: 9px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
+    border-radius: 8px;
+    background: rgba(127, 127, 127, 0.06);
+    color: inherit;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font: inherit;
+    line-height: 1.55;
+}
+
+.stab-grammar-status {
+    min-height: 1.4em;
+    line-height: 1.4;
+}
+
+.stab-grammar-status.stab-error {
+    color: var(--warning, #ff8a80);
 }
 
 /* Masked like SillyTavern's own key fields: a text input, so browsers do not offer to save it as a password. */

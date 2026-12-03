@@ -1,7 +1,7 @@
 // Splits one chat message into readable units: narration, quoted speech and *actions*.
 // Pure and synchronous so it runs the same in the browser and in Node tests.
 
-export const SEGMENTER_VERSION = 2;
+export const SEGMENTER_VERSION = 4;
 const REASONING_TAGS = ['think', 'thinking', 'reasoning', 'analysis', 'thought', 'chain-of-thought', 'chain_of_thought', 'reflection'];
 
 const PAIRS = new Map([
@@ -14,12 +14,9 @@ const PAIRS = new Map([
     ['‘', ['’']],
 ]);
 
-const BLOCKS = [
-    /<(style|script)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,
-    /<!--[\s\S]*?(?:-->|$)/g,
-    /```[\s\S]*?(?:```|$)/g,
-];
-const TAG = /<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\/?>/g;
+const BLOCKS = [/<!--[\s\S]*?(?:-->|$)|```[\s\S]*?(?:```|$)|<(script|style)(?=[\s>])(?:"[^"]*"|'[^']*'|[^'"<>])*?>[\s\S]*?(?:<\/\1\s*>|$)/gi];
+// Keep quoted attributes intact, including > and tag-like strings inside quotes.
+const TAG = /<(\/?)([A-Za-z][\w:-]*)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^'"<>])*?>/g;
 const LINE_MARKS = [/^[ \t]*#{1,6}[ \t]+/gm, /^[ \t]*>[ \t]?/gm, /^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm];
 const INLINE_MARKS = [/\*\*/g, /~~/g];
 
@@ -33,19 +30,40 @@ function markRange(mask, start, end) {
     for (let i = start; i < end; i++) mask[i] = 1;
 }
 
-function escapeRegExp(s) {
-    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function scopedIntervals(text, names, excluded) {
+    const selected = new Set(names.map(name => name.toLowerCase()));
+    const stacks = new Map();
+    const ranges = [];
+    for (const match of text.matchAll(TAG)) {
+        const closing = !!match[1];
+        const name = match[2].toLowerCase();
+        if (!selected.has(name) || excluded?.[match.index]) continue;
+        const stack = stacks.get(name) ?? [];
+        stacks.set(name, stack);
+        if (closing) {
+            const start = stack.pop();
+            if (start !== undefined) ranges.push([start, match.index]);
+        } else if (!/\/\s*>$/.test(match[0])) stack.push(match.index + match[0].length);
+    }
+    // Union nested targets, but keep separate sibling blocks as separate scopes.
+    ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    const scopes = [];
+    for (const [start, end] of ranges) {
+        const last = scopes.at(-1);
+        if (last && start < last[1]) last[1] = Math.max(last[1], end);
+        else scopes.push([start, end]);
+    }
+    return scopes;
 }
 
-function tagBlock(name) {
-    const n = escapeRegExp(name);
-    return new RegExp(`<${n}\\b[^>]*>[\\s\\S]*?<\\/${n}\\s*>`, 'gi');
+export function hasScopedTagContent(text, names = []) {
+    return filterText(String(text ?? ''), { filterMode: 'include', onlyTags: names }).scopes.length > 0;
 }
 
 function skipBlocks(text, mask, options) {
-    const names = new Set([...REASONING_TAGS, ...(options.skipTags ?? [])].map(t => t.toLowerCase()));
+    const names = new Set([...REASONING_TAGS, 'script', 'style', ...(options.skipTags ?? [])].map(t => t.toLowerCase()));
     const starts = new Map();
-    for (const match of text.matchAll(/<(\/?)([A-Za-z][\w:-]*)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^'">])*?>/g)) {
+    for (const match of text.matchAll(TAG)) {
         const [, closing, tag] = match;
         const name = tag.toLowerCase();
         if (!names.has(name) || mask[match.index]) continue;
@@ -75,7 +93,7 @@ function skipBlocks(text, mask, options) {
     }
 }
 
-export function buildMask(text, options = {}) {
+function filterText(text, options) {
     const mask = new Uint8Array(text.length);
     for (const re of BLOCKS) {
         for (const m of text.matchAll(re)) markRange(mask, m.index, m.index + m[0].length);
@@ -83,24 +101,30 @@ export function buildMask(text, options = {}) {
     skipBlocks(text, mask, options);
 
     const only = (options.onlyTags ?? []).filter(Boolean);
-    if (only.length) {
+    const include = options.filterMode === 'include' || (options.filterMode == null && only.length);
+    const scopes = include ? scopedIntervals(text, only, mask) : [[0, text.length]];
+    if (include) {
         const keep = new Uint8Array(text.length);
-        let found = false;
-        for (const name of only) {
-            for (const m of text.matchAll(tagBlock(name))) {
-                found = true;
-                markRange(keep, m.index, m.index + m[0].length);
-            }
-        }
-        if (found) {
-            for (let i = 0; i < text.length; i++) if (!keep[i]) mask[i] = 1;
-        }
+        for (const [start, end] of scopes) markRange(keep, start, end);
+        for (let i = 0; i < text.length; i++) if (!keep[i]) mask[i] = 1;
     }
-
+    // Distinguish excluded content from inline formatting. Units must not bridge
+    // a removed block, while normal <em>markup</em> can remain in one unit.
+    const barriers = [];
+    for (let i = 0; i < mask.length;) {
+        if (!mask[i]) { i++; continue; }
+        const start = i;
+        while (i < mask.length && mask[i]) i++;
+        barriers.push([start, i]);
+    }
     for (const re of [TAG, ...LINE_MARKS, ...INLINE_MARKS]) {
         for (const m of text.matchAll(re)) markRange(mask, m.index, m.index + m[0].length);
     }
-    return mask;
+    return { mask, scopes, barriers };
+}
+
+export function buildMask(text, options = {}) {
+    return filterText(text, options).mask;
 }
 
 function visible(text, mask, start, end) {
@@ -179,10 +203,12 @@ function hasWords(s) {
     return WORD.test(s);
 }
 
-function breakPositions(text) {
-    const breaks = [];
+function breakPositions(text, barriers) {
+    const breaks = [...barriers];
     for (let i = 0; i < text.length; i++) if (text[i] === '\n') breaks.push([i, i + 1]);
-    for (const m of text.matchAll(/<br\s*\/?>/gi)) breaks.push([m.index, m.index + m[0].length]);
+    for (const m of text.matchAll(TAG)) {
+        if (!m[1] && m[2].toLowerCase() === 'br') breaks.push([m.index, m.index + m[0].length]);
+    }
     breaks.sort((a, b) => a[0] - b[0]);
     const ranges = [];
     let pos = 0;
@@ -239,8 +265,8 @@ function speakerLabel(text, mask, ps, pe, names) {
  */
 export function segmentMessage(raw, options = {}) {
     const text = String(raw ?? '');
-    const mask = buildMask(text, options);
-    const ranges = breakPositions(text);
+    const { mask, scopes, barriers } = filterText(text, options);
+    const ranges = breakPositions(text, barriers);
     const names = [...new Set(options.names ?? [])].sort((a, b) => b.length - a.length);
     const units = [];
     const paragraphs = [];
@@ -301,7 +327,9 @@ export function segmentMessage(raw, options = {}) {
                         const [ns, ne] = ranges[nr];
                         const next = visible(text, mask, ns, ne).trim();
                         const m = next.match(/^[（(]([\s\S]+)[）)]$/);
-                        if (m && !/[（）()]/.test(m[1]) && isTranslationPair(inner, m[1])) {
+                        const sameScope = scopes.some(([start, end]) => start <= i && ne <= end);
+                        const crossesExcluded = barriers.some(([start, end]) => start < ns && end > pe);
+                        if (sameScope && !crossesExcluded && m && !/[（）()]/.test(m[1]) && isTranslationPair(inner, m[1])) {
                             unit.tr = { text: m[1].trim(), start: ns, end: ne, shown: next };
                             unit.end = ne;
                             consumed.add(nr);

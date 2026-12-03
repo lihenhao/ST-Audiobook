@@ -9,15 +9,16 @@ import { buildLinesView, playbackControls } from './src/ui/lines-view.js';
 import { analyzeInBackground, cancelAll, pruneStore } from './src/analysis/engine.js';
 import { clearRecentPlayback, discardStalePlayback, isReading, latestReplyId, readMessage, readerBus, readingState, recentPlayback, stopReading, toggleReplyReading } from './src/reader.js';
 import { button, h, icon } from './src/ui/dom.js';
-import { closePanel, mountFloat, openPanel, pushView, resetFabPosition, setFabVisible } from './src/ui/float.js';
+import { closePanel, mountFloat, openPanel, pushView, resetFabPosition, setFabStatus, setFabVisible } from './src/ui/float.js';
 import { buildTtsView } from './src/ui/tts-view.js';
 import { buildReadingView } from './src/ui/reading-view.js';
 import { buildFilterView } from './src/ui/filter-view.js';
+import { openGrammarReview } from './src/ui/grammar-view.js';
 import { installTapReading } from './src/ui/tap-reading.js';
 import { sideLabel, sideReady } from './src/analysis/side-model.js';
 import { ctx, toast } from './src/util.js';
 
-const VERSION = '0.3.1';
+const VERSION = '0.4.0';
 
 function openView(factory) {
     const view = factory();
@@ -57,9 +58,12 @@ function buildHome() {
             settingLink('reading', 'fa-sliders', '朗读偏好', '整条、对白、指定角色与点原文听', buildReadingView),
             settingLink('voice', 'fa-wave-square', '语音服务与我的声音', 'Fish Audio、Latent、试听和自定义别名', buildTtsView),
             settingLink('cast', 'fa-users', '角色声音', '给旁白和角色分配声音', buildCastView),
-            settingLink('filter', 'fa-filter', '正文过滤', '标签先自动剔除，其余内容由副模型判断', buildFilterView)),
+            settingLink('filter', 'fa-filter', '正文过滤', '排除标签，或只看 content 等正文标签', buildFilterView)),
         h('section', { class: 'stab-setting-list', 'aria-label': '播放后操作' },
-            h('div', { class: 'stab-kicker' }, '播放后操作'), correction));
+            h('div', { class: 'stab-kicker' }, '播放后操作'), correction),
+        h('section', { class: 'stab-setting-list', 'aria-label': '发送前工具' },
+            h('div', { class: 'stab-kicker' }, '发送前工具'),
+            button('检查输入框英语', { onclick: () => void openGrammarReview() }, 'fa-spell-check')));
     return { title: '有声书', el, onLeave: () => { off(); offRecent(); controls.onLeave(); }, onShow: paint };
 }
 
@@ -108,6 +112,12 @@ function mountWandItem() {
     );
     item.addEventListener('click', () => openPanel());
     menu.append(item);
+    const grammar = h('div', { id: 'stab-wand-grammar', class: 'list-group-item flex-container flexGap5', title: '检查输入框英语' },
+        h('div', { class: 'fa-solid fa-spell-check extensionsMenuExtensionButton' }),
+        '检查输入框英语',
+    );
+    grammar.addEventListener('click', () => void openGrammarReview());
+    menu.append(grammar);
 }
 
 async function init() {
@@ -157,11 +167,30 @@ function installMessageButtons() {
         btn.firstElementChild.className = `fa-solid ${busy ? 'fa-stop' : 'fa-headphones'}`;
         btn.classList.toggle('stab-reply-reading', busy);
     }
+    let fabErrorTimer;
+    let fabErrorActive = false;
     readerBus.on('state', state => {
+        if (state.state === 'idle') {
+            if (!fabErrorActive) setFabStatus(state);
+        } else {
+            clearTimeout(fabErrorTimer);
+            fabErrorActive = false;
+            setFabStatus(state);
+        }
         if (lastActive) paint(lastActive, { state: 'idle' });
         lastActive = state.mesId == null ? null : buttons.get(ctx().chat?.[state.mesId]);
         if (lastActive) paint(lastActive, state, state.mesId);
     });
+    readerBus.on('error', message => {
+        clearTimeout(fabErrorTimer);
+        fabErrorActive = true;
+        setFabStatus({ state: 'error', message });
+        fabErrorTimer = setTimeout(() => {
+            fabErrorActive = false;
+            setFabStatus(readingState());
+        }, 4500);
+    });
+    setFabStatus(readingState());
     const attach = mes => {
         if (!mes?.matches?.('.mes') || mes.classList.contains('stab-has-lines')) return;
         const mesId = Number(mes.getAttribute('mesid'));

@@ -37,6 +37,7 @@ const DEFAULTS = Object.freeze({
         autoplay: false,
         thoughts: true,
         translation: 'original',
+        filterMode: 'exclude',
         skipTags: 'status, state, details',
         onlyTags: '',
         skipStart: '',

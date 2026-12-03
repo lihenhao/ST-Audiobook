@@ -37,13 +37,18 @@ function remember(map, key, value, limit) {
     if (map.size > limit) map.delete(map.keys().next().value);
 }
 
-export function segmentOptions() {
-    const r = getSettings().reading;
+export function segmentOptions(reading = getSettings().reading) {
     const reasoning = ctx().powerUserSettings?.reasoning;
     const prefix = reasoning?.prefix?.trim();
     const suffix = reasoning?.suffix?.trim();
     const skipPairs = prefix && suffix ? [[prefix, suffix]] : [];
-    return { skipTags: splitList(r.skipTags), onlyTags: splitList(r.onlyTags), skipStart: r.skipStart, skipEnd: r.skipEnd, skipPairs };
+    const filterMode = reading.filterMode === 'include' ? 'include' : 'exclude';
+    const names = value => [...new Set(splitList(value).map(name => name.replace(/^<\/?/, '').replace(/>$/, '').toLowerCase()))].sort();
+    return { filterMode, skipTags: names(reading.skipTags), onlyTags: filterMode === 'include' ? names(reading.onlyTags) : [], skipStart: String(reading.skipStart ?? '').trim(), skipEnd: String(reading.skipEnd ?? '').trim(), skipPairs };
+}
+
+export function previewSegments(snap, reading) {
+    return segFor(reading === undefined ? snap : { ...snap, opts: segmentOptions(reading) });
 }
 
 /**
@@ -61,17 +66,16 @@ export function snapshot(mesId) {
     if (!text.trim() || text.trim() === '...') return null;
     const opts = segmentOptions();
     const chatId = c.getCurrentChatId();
-    const previous = c.chat?.[mesId - 1];
-    const previousText = previous?.is_system ? '' : String(previous?.mes ?? '');
+    const before = previousTail({ mesId, opts });
     const a = sideSettings();
     const identity = hashText(JSON.stringify([
         SEGMENTER_VERSION, scope.key, chatId, mesId, m.swipe_id ?? 0, m.send_date ?? '', m.name, opts, text,
     ]));
     const fp = hashText(JSON.stringify([
-        RECORD_VERSION, PROTOCOL_VERSION, identity, previousText, previous?.name, c.name1,
+        RECORD_VERSION, PROTOCOL_VERSION, identity, before, c.name1,
         a.method, a.source, a.transport, a.url, a.model, a.profileId,
     ]));
-    return { mesId, chatId, text, fp, identity, scope, opts, message: m };
+    return { mesId, chatId, text, fp, identity, scope, opts, before, message: m };
 }
 
 export function isCurrent(snap) {
@@ -80,10 +84,12 @@ export function isCurrent(snap) {
 }
 
 export function segFor(snap) {
-    let seg = segCache.get(snap.fp);
+    // Draft previews can share a saved snapshot while using different options.
+    const key = hashText(JSON.stringify([SEGMENTER_VERSION, snap.text, snap.opts]));
+    let seg = segCache.get(key);
     if (!seg) {
         seg = segmentMessage(snap.text, snap.opts);
-        remember(segCache, snap.fp, seg, 50);
+        remember(segCache, key, seg, 50);
     }
     return seg;
 }
@@ -173,9 +179,11 @@ function sliceSeg(seg, from, to) {
 function previousTail(snap) {
     const prev = ctx().chat?.[snap.mesId - 1];
     if (!prev?.mes || prev.is_system) return '';
+    // Every prior turn uses the same scope as the current reply, including user
+    // turns. Include mode must never fall back to unwrapped context.
     const seg = segmentMessage(String(prev.mes), snap.opts);
-    const text = seg.units.map(u => u.shown).join('');
-    return `${prev.is_user ? '你' : prev.name}：${text.slice(-300)}`;
+    const text = seg.units.map(u => u.shown + (u.tr?.shown ?? '')).join('\n').slice(-300).trim();
+    return text ? `${prev.is_user ? '你' : prev.name}：${text}` : '';
 }
 
 function rosterFor(cast) {
@@ -196,7 +204,7 @@ async function runJob(job) {
     for (const [from, to] of batches(seg)) {
         if (job.ctrl.signal.aborted || !isCurrent(snap)) throw Object.assign(new Error('aborted'), { kind: 'abort' });
         const sub = sliceSeg(seg, from, to);
-        const before = from ? seg.units.slice(Math.max(0, from - 4), from).map(u => u.shown).join('') : previousTail(snap);
+        const before = from ? seg.units.slice(Math.max(0, from - 4), from).map(u => u.shown + (u.tr?.shown ?? '')).join('\n') : snap.before;
         const messages = buildLabelMessages({ seg: sub, roster: rosterFor(cast), userName: ctx().name1, before, review: job.review });
         const res = await complete(messages, { signal: job.ctrl.signal });
         if (job.ctrl.signal.aborted || !isCurrent(snap)) throw Object.assign(new Error('aborted'), { kind: 'abort' });
@@ -277,7 +285,7 @@ export async function ensureAnalysis(mesId, { priority = false, force = false } 
     const rec = await getRecord(snap);
     if (started !== epoch || !isCurrent(snap)) throw stale();
     if (!force && rec?.by === 'ai') return rec;
-    if (!aiAvailable()) return rec;
+    if (!segFor(snap).units.length || !aiAvailable()) return rec;
     const existing = jobs.get(snap.fp);
     if (existing && !existing.ctrl.signal.aborted && existing.snap.message === snap.message) {
         if (priority && existing.state === 'queued') {

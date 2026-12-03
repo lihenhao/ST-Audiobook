@@ -88,6 +88,20 @@ test('single-role preference filters unknown and fallback speech, and tracks the
     assert.equal(recentPlayback(), null);
 });
 
+test('include filtering synthesizes only text from the configured content scope', async t => {
+    const sent = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        sent.push(JSON.parse(options.body).input);
+        return new Response('fixture', { headers: { 'Content-Type': 'audio/wav' } });
+    });
+    Object.assign(s.reading, { mode: 'audiobook', filterMode: 'include', onlyTags: 'content', skipTags: 'status', skipStart: '', skipEnd: '' });
+    s.analysis.method = 'rules';
+    c.chat[0] = message('<status>外部状态。</status>\n<content>内部正文。</content>\n<details>外部详情。</details>');
+    assert.equal(await readMessage(0), true);
+    assert.deepEqual(sent, ['内部正文。']);
+    Object.assign(s.reading, { filterMode: 'exclude', onlyTags: '', skipTags: 'status, state, details' });
+});
+
 test('tapping again stops preparation before a clip plays', async () => {
     c.chat[0] = message('“正在准备的台词。”');
     s.analysis.method = 'ai';

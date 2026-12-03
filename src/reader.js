@@ -163,6 +163,8 @@ async function run(task, snap) {
         const ticket = task.jump;
         for (const part of parts) {
             if (!current(task, snap) || ticket !== task.jump) break;
+            while (task.paused && current(task, snap) && ticket === task.jump) await new Promise(resolve => { task.wake = resolve; });
+            if (!current(task, snap) || ticket !== task.jump) break;
             report({ state: 'synthesizing', mesId: snap.mesId, current: task.index + 1, total: task.clips.length, line: item.n });
             let blob;
             try {
@@ -202,12 +204,18 @@ export function togglePause() {
     const task = active;
     task.paused = !task.paused;
     if (task.paused) {
-        player.pause();
+        task.pauseState = state.state;
+        if (task.pauseState === 'playing') player.pause();
         report({ ...state, state: 'paused' });
     } else {
-        player.resume();
+        if (task.pauseState === 'playing') {
+            player.resume();
+            report({ ...state, state: 'playing' });
+        } else {
+            report({ ...state, state: 'synthesizing' });
+        }
+        task.pauseState = null;
         task.wake?.();
-        report({ ...state, state: 'playing' });
     }
 }
 

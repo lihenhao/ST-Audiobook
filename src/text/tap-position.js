@@ -54,7 +54,10 @@ export function locateReading(raw, opts, units, target) {
     let offset = findOffset(complete, target);
     if (offset === undefined) {
         const filtered = project(raw, excluded);
-        if (filtered.text !== complete.text && filtered.text === canonical(target.full ?? '')) offset = findOffset(filtered, target);
+        const visible = canonical(target.full ?? '');
+        if (filtered.text === visible && (opts?.filterMode === 'include' || filtered.text !== complete.text)) {
+            offset = findOffset(filtered, target);
+        }
     }
     if (offset === undefined || excluded[offset]) return null;
     const unit = units.find(u => u.start <= offset && offset < u.end);

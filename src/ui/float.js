@@ -8,6 +8,9 @@ const EDGE = 6;
 const DRAG_THRESHOLD = 6;
 
 let fab = null;
+let fabStatus = null;
+let fabState = { state: 'idle' };
+let fabVisible = true;
 let panel = null;
 let titleEl = null;
 let backBtn = null;
@@ -37,11 +40,18 @@ function placeFab() {
     fab.style.top = `${Math.round(top)}px`;
     fab.style.left = s.side === 'left' ? `${EDGE}px` : 'auto';
     fab.style.right = s.side === 'left' ? 'auto' : `${EDGE}px`;
+    if (fabStatus) {
+        fabStatus.style.top = `${Math.round(top + FAB_SIZE / 2)}px`;
+        fabStatus.style.left = s.side === 'left' ? `${EDGE + FAB_SIZE + 8}px` : 'auto';
+        fabStatus.style.right = s.side === 'left' ? 'auto' : `${EDGE + FAB_SIZE + 8}px`;
+        fabStatus.style.transform = 'translateY(-50%)';
+    }
     fab.classList.toggle('stab-left', s.side === 'left');
     panel?.classList.toggle('stab-left', s.side === 'left');
 }
 
 function makeFab() {
+    fabStatus = h('span', { class: 'stab-fab-status', 'aria-live': 'polite', hidden: true });
     fab = h('button', { type: 'button', id: 'stab-fab', class: 'stab-fab', title: '有声书', 'aria-label': '打开有声书面板' }, icon('fa-headphones'));
     let start = null;
     let dragging = false;
@@ -72,6 +82,7 @@ function makeFab() {
         if (!frame) frame = requestAnimationFrame(() => {
             frame = 0;
             fab.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+            if (fabStatus && !fabStatus.hidden) fabStatus.style.transform = `translate3d(${dx}px, ${dy}px, 0) translateY(-50%)`;
         });
     };
     fab.addEventListener('pointermove', move);
@@ -83,6 +94,7 @@ function makeFab() {
         cancelAnimationFrame(frame);
         frame = 0;
         fab.style.transform = '';
+        if (fabStatus) fabStatus.style.transform = 'translateY(-50%)';
         fab.classList.remove('stab-dragging');
         if (!dragging) return;
         dragging = false;
@@ -106,6 +118,7 @@ function makeFab() {
         togglePanel();
     });
     document.body.append(fab);
+    document.body.append(fabStatus);
 }
 
 function makePanel() {
@@ -177,8 +190,34 @@ export function togglePanel() {
     else openPanel();
 }
 
+export function setFabStatus(state) {
+    fabState = state ?? { state: 'idle' };
+    if (!fab || !fabStatus) return;
+    const labels = {
+        analyzing: ['正在准备', 'fa-magnifying-glass'],
+        synthesizing: ['正在合成', 'fa-wave-square'],
+        playing: ['正在播放', 'fa-volume-high'],
+        paused: ['已暂停', 'fa-pause'],
+        error: ['播放失败', 'fa-triangle-exclamation'],
+    };
+    const [label, glyph] = labels[state?.state] ?? ['', ''];
+    fab.classList.remove('stab-fab-analyzing', 'stab-fab-synthesizing', 'stab-fab-playing', 'stab-fab-paused', 'stab-fab-error');
+    fab.classList.toggle(`stab-fab-${state?.state}`, !!labels[state?.state]);
+    fabStatus.hidden = !label || !fabVisible;
+    fabStatus.textContent = label ? `${label}${state.current && state.total ? ` · ${state.current}/${state.total}` : ''}${state.state === 'error' && state.message ? `：${state.message}` : ''}` : '';
+    fabStatus.className = `stab-fab-status${label ? ` stab-fab-${state.state}` : ''}`;
+    fab.classList.toggle('stab-fab-has-status', !!label);
+    const iconEl = fab.firstElementChild;
+    iconEl.className = `fa-solid ${glyph || 'fa-headphones'}`;
+    fab.title = label ? `有声书：${fabStatus.textContent}` : '有声书';
+    fab.setAttribute('aria-label', label ? `有声书，${fabStatus.textContent}；点击打开面板` : '打开有声书面板');
+    placeFab();
+}
+
 export function setFabVisible(show) {
-    if (fab) fab.hidden = !show;
+    fabVisible = Boolean(show);
+    if (fab) fab.hidden = !fabVisible;
+    if (fabStatus) fabStatus.hidden = !fabVisible || !['analyzing', 'synthesizing', 'playing', 'paused', 'error'].includes(fabState?.state);
 }
 
 export function resetFabPosition() {
