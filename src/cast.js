@@ -8,7 +8,7 @@ import { defaultVoice, getVoiceById, listVoices } from './voices.js';
 export const UNKNOWN = '?';
 
 /** @typedef {{ name: string, aliases: string[], gender: 'm'|'f'|null, voice?: string, auto?: boolean }} CastChar */
-/** @typedef {{ title: string, chars: CastChar[], narrator?: string, user?: string, unknown?: string }} Cast */
+/** @typedef {{ title: string, chars: CastChar[], hiddenChars?: CastChar[], narrator?: string, user?: string, unknown?: string }} Cast */
 /** @typedef {{ kind: 'narrator'|'user'|'unknown'|'char', name?: string }} Role */
 
 export function currentScope() {
@@ -37,7 +37,8 @@ export function isUserName(name) {
 export function findChar(cast, name) {
     const n = norm(name);
     if (!n) return null;
-    return cast.chars.find(c => norm(c.name) === n) ?? cast.chars.find(c => c.aliases.some(a => norm(a) === n)) ?? null;
+    const characters = [...(cast?.chars ?? []), ...(cast?.hiddenChars ?? [])];
+    return characters.find(c => norm(c.name) === n) ?? characters.find(c => c.aliases.some(a => norm(a) === n)) ?? null;
 }
 
 /** @returns {Cast|null} */
@@ -107,7 +108,7 @@ function autoAssign(cast, char) {
     const narrator = voiceForRole(cast, { kind: 'narrator' });
     const narratorId = narrator.skip ? null : narrator.voice?.id;
     const used = new Map();
-    for (const c of cast.chars) if (c.voice) used.set(c.voice, (used.get(c.voice) ?? 0) + 1);
+    for (const c of [...cast.chars, ...(cast.hiddenChars ?? [])]) if (c.voice) used.set(c.voice, (used.get(c.voice) ?? 0) + 1);
     const fits = v => !char.gender || !v.gender || v.gender === char.gender;
     const score = v => (used.get(v.id) ?? 0) * 2 + (char.gender && v.gender === char.gender ? 0 : 1);
     let best = null;
@@ -177,13 +178,24 @@ export function mergeChar(cast, fromName, intoName) {
     into.aliases = [...new Map(names.map(a => [norm(a), a])).values()];
     if (!into.gender && from.gender) into.gender = from.gender;
     cast.chars = cast.chars.filter(c => c !== from);
+    if (cast.hiddenChars) cast.hiddenChars = cast.hiddenChars.filter(c => c !== from);
     saveSettings();
 }
 
+/** Hides the settings row, keeping speaker identity, aliases and voice available to playback. */
 export function removeChar(cast, name) {
     const c = findChar(cast, name);
-    if (!c) return;
+    if (!c || !cast.chars.includes(c)) return;
     cast.chars = cast.chars.filter(x => x !== c);
+    (cast.hiddenChars ??= []).push(c);
+    saveSettings();
+}
+
+export function restoreChar(cast, name) {
+    const c = findChar(cast, name);
+    if (!c || !cast.hiddenChars?.includes(c)) return;
+    cast.hiddenChars = cast.hiddenChars.filter(x => x !== c);
+    cast.chars.push(c);
     saveSettings();
 }
 

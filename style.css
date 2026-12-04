@@ -86,6 +86,19 @@
     transform: translateY(calc(-50% + 38px));
 }
 
+.stab-fab-tap-status .stab-tap-control {
+    width: auto;
+    min-width: 0;
+    height: 32px;
+    padding: 0 8px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.stab-fab-tap-status .stab-tap-control[hidden] {
+    display: none !important;
+}
+
 .stab-fab-tap-status.stab-tap-playing,
 .stab-fab-tap-status.stab-tap-ready { color: var(--SmartThemeQuoteColor, #e0a050); }
 .stab-fab-tap-status.stab-tap-failed { border-color: #d45b5b; }

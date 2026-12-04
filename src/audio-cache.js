@@ -175,7 +175,7 @@ export function splitForSpeech(text, limit = MAX_TEXT) {
 }
 
 /** Coalesces concurrent synthesis for the same identity and AbortSignal. */
-export async function audioFor(provider, text, voice, { signal } = {}) {
+export async function audioFor(provider, text, voice, { signal, force = false } = {}) {
     if (!Object.hasOwn(PROVIDERS, provider)) throw new Error('未知的语音服务。');
     if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
     // Snapshot both identity and request before any asynchronous cache reads.
@@ -185,11 +185,11 @@ export async function audioFor(provider, text, voice, { signal } = {}) {
     const apiKey = getKey(provider);
     const synthesize = PROVIDERS[provider].mod.synthesize;
     const version = generation;
-    const cached = await get(key, version);
+    const cached = force ? null : await get(key, version);
     if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
-    const available = version === generation ? memory.get(key) ?? cached : null;
+    const available = !force && version === generation ? memory.get(key) ?? cached : null;
     if (available) return available;
-    const shared = inFlight.get(key);
+    const shared = force ? null : inFlight.get(key);
     if (shared && shared.version === version && !shared.signal?.aborted && shared.signal === signal) return shared.request;
     const job = { signal, version, request: null };
     // Register before notifying listeners or calling a provider that may throw synchronously.

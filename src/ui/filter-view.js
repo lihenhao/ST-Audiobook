@@ -5,7 +5,16 @@ import { button, field, h } from './dom.js';
 
 function tagNames(value) {
     return [...new Set(String(value ?? '').split(/[\s,，、;；]+/).filter(Boolean)
-        .map(v => v.trim().replace(/^<\/?/, '').replace(/>$/, '').toLowerCase()))];
+        .map(v => v.trim().replace(/^<\/?([^<>]+)>$/, '$1').toLowerCase()))];
+}
+
+function filterKey(reading) {
+    return JSON.stringify([
+        reading.filterMode,
+        tagNames(reading.skipTags).sort(),
+        tagNames(reading.onlyTags).sort(),
+        reading.skipStart.trim(), reading.skipEnd.trim(), reading.thoughts,
+    ]);
 }
 
 function preview(r) {
@@ -13,12 +22,15 @@ function preview(r) {
     const snap = id === null ? null : snapshot(id);
     if (!snap) return { message: '当前没有可预览的角色回复。', text: '' };
     const units = previewSegments(snap, r).units;
-    if (!units.length && r.filterMode === 'include') {
-        return { message: `未找到「${tagNames(r.onlyTags).join('、')}」标签内可读的正文；范围外文字不会发送或朗读。`, text: '' };
-    }
+    const text = [
+        ...units.map((unit, index) => `【片段 ${index + 1} 开始】\n${unit.text}${unit.tr ? `（${unit.tr.text}）` : ''}\n【片段 ${index + 1} 结束】`),
+        `【预览结束：共 ${units.length} 个片段】`,
+    ].join('\n\n');
     return {
-        message: `最新回复过滤后有 ${units.length} 个可识别片段。`,
-        text: units.slice(0, 6).map(unit => unit.text + (unit.tr ? `（${unit.tr.text}）` : '')).join('\n') + (units.length > 6 ? '\n…' : ''),
+        message: !units.length && r.filterMode === 'include'
+            ? `未找到「${tagNames(r.onlyTags).join('、')}」标签内可读的正文；范围外文字不会发送或朗读。`
+            : `最新回复过滤后有 ${units.length} 个可识别片段。`,
+        text,
     };
 }
 
@@ -34,6 +46,7 @@ export function buildFilterView() {
     const end = h('input', { class: 'text_pole stab-input', value: r.skipEnd, 'aria-label': '自动剔除结束标记', placeholder: '[/小剧场]' });
     const thoughts = h('input', { type: 'checkbox', checked: r.thoughts });
     const status = h('small', { class: 'stab-status', 'aria-live': 'polite' });
+    const previewStatus = h('small', { class: 'stab-hint', 'aria-live': 'polite' });
     const previewText = h('pre', { class: 'stab-filter-preview', hidden: true });
     const onlyField = field('只看这些标签里的正文', only, '例如填 content。只有完整的 <content>…</content> 区块会进入识别和朗读；找不到时不会退回整条回复。多个标签用逗号分隔。');
     const skipTagsField = field('自动剔除的标签（可选）', tags, '例如 summary、status、details。尖括号可省略，多个用逗号分隔。');
@@ -51,74 +64,70 @@ export function buildFilterView() {
         tags.setAttribute('aria-label', include ? '范围内再剔除的标签' : '自动剔除的标签');
         excludeHint.textContent = include ? '以下均为可选项，只在已选标签范围内再排除内容。留空即可读取范围内全部正文；思维链、代码、脚本和样式仍会自动剔除。' : '以下均为可选项，用来排除回复中不想朗读的内容。思维链、代码、脚本和样式始终会自动剔除。';
     }
-    function clearPreview(message) {
-        status.textContent = message;
-        previewText.textContent = '';
-        previewText.hidden = true;
+    function invalid(message) {
+        status.textContent = `尚未生效，沿用上次有效设置。${message}`;
+        return null;
     }
     function draft() {
         const names = tagNames(tags.value);
         const onlyNames = tagNames(only.value);
         const activeNames = mode.value === 'include' ? [...names, ...onlyNames] : names;
         if (activeNames.some(name => !/^[a-z][\w:-]*$/i.test(name))) {
-            clearPreview('标签名只填英文名称，例如 summary、content 或 details；中文标记请填成对标记。');
-            return null;
+            return invalid('标签名只填英文名称，例如 summary、content 或 details；中文标记请填成对标记。');
         }
         if (mode.value === 'include' && !onlyNames.length) {
-            clearPreview('请填写要读取的标签名，例如 content。');
-            return null;
+            return invalid('请填写要读取的标签名，例如 content。');
         }
         if (Boolean(start.value.trim()) !== Boolean(end.value.trim())) {
-            clearPreview('请把开始和结束标记都填上，或都留空。');
-            return null;
+            return invalid('请把开始和结束标记都填上，或都留空。');
         }
         return {
-            ...r,
             filterMode: mode.value,
             skipTags: names.join(', '),
-            onlyTags: onlyNames.join(', '),
+            onlyTags: mode.value === 'include' ? onlyNames.join(', ') : r.onlyTags,
             skipStart: start.value.trim(),
             skipEnd: end.value.trim(),
             thoughts: thoughts.checked,
         };
     }
-    function showPreview(reading, saved = false) {
-        const result = preview(reading);
-        status.textContent = `${saved ? '已保存。' : '当前表单预览（尚未保存）。'}${result.message}`;
+    function showPreview() {
+        const result = preview(r);
+        previewStatus.textContent = result.message;
         previewText.textContent = result.text;
         previewText.hidden = !result.text;
     }
-    function save() {
+    function apply(refresh = false) {
         const reading = draft();
-        if (!reading) return;
-        Object.assign(r, reading);
-        tags.value = r.skipTags;
-        only.value = r.onlyTags;
-        start.value = r.skipStart;
-        end.value = r.skipEnd;
-        cancelAll();
-        stopReading();
-        saveSettings();
-        showPreview(r, true);
+        if (!reading) {
+            if (refresh) showPreview();
+            return;
+        }
+        const changed = filterKey(reading) !== filterKey(r);
+        if (changed) {
+            Object.assign(r, reading);
+            cancelAll();
+            stopReading();
+            saveSettings();
+        }
+        status.textContent = '已自动保存，当前设置已生效。';
+        if (changed || refresh) showPreview();
     }
-    const invalidate = () => clearPreview('设置已更改，尚未保存；请重新预览或保存。');
-    for (const control of [tags, only, start, end, thoughts]) {
-        control.addEventListener('input', invalidate);
-        control.addEventListener('change', invalidate);
+    for (const control of [mode, tags, only, start, end, thoughts]) {
+        const update = () => { paintMode(); apply(); };
+        control.addEventListener('input', update);
+        control.addEventListener('change', update);
     }
-    mode.addEventListener('change', () => { paintMode(); invalidate(); });
     paintMode();
+    apply(true);
     return { title: '正文过滤', el: h('div', { class: 'stab-view' },
+        status,
+        button('刷新预览', { class: 'stab-listen-primary', onclick: () => apply(true) }),
         h('p', { class: 'stab-hint' }, '先选一种范围：排除模式适合大多数回复；如果预设把正文包在 <content> 里，可以改成“只看指定标签内”，这样状态栏、时间、摘要等范围外内容不会送给副模型或语音。'),
         field('过滤方式', mode),
         onlyField,
         excludeFields,
         h('label', { class: 'stab-toggle-row' }, h('span', null, '全文朗读角色心声', h('small', null, '只指故事里的内心独白，不是模型思维链')), thoughts),
-        button('预览过滤结果', { class: 'stab-listen-primary', onclick: () => {
-            const reading = draft();
-            if (reading) showPreview(reading);
-        } }),
+        previewStatus,
         previewText,
-        button('保存过滤设置', { onclick: save }), status,
     ) };
 }

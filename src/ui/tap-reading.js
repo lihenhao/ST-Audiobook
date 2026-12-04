@@ -1,8 +1,11 @@
 import { isCurrent, segFor, snapshot } from '../analysis/engine.js';
 import { readerBus, readMessage } from '../reader.js';
 import { getSettings } from '../settings.js';
-import { locateReadingResult, tapFailureMessage } from '../text/tap-position.js';
-import { toast, uuid } from '../util.js';
+import { locateReadingResult } from '../text/tap-position.js';
+import { uuid } from '../util.js';
+import { unlock } from '../player.js';
+
+const SINGLE_TAP_DELAY = 450;
 
 const INTERACTIVE = 'a, button, input, textarea, select, summary, [contenteditable], [role="button"], .mes_reasoning_details, pre, code';
 const BLOCK = 'p, li, blockquote, td, th, h1, h2, h3, h4, h5, h6, div';
@@ -61,12 +64,25 @@ function emitTap(detail) {
 
 export function installTapReading(chat) {
     let touch;
-    chat.addEventListener('pointerdown', e => { touch = { x: e.clientX, y: e.clientY, time: e.timeStamp }; }, { passive: true });
-    chat.addEventListener('pointercancel', () => { touch = null; }, { passive: true });
-    chat.addEventListener('click', e => {
+    let pending;
+    let lastClick = -Infinity;
+    const cancelPending = () => {
+        clearTimeout(pending);
+        pending = null;
+    };
+    const pointerDown = e => {
+        cancelPending();
+        touch = { x: e.clientX, y: e.clientY, time: e.timeStamp };
+    };
+    const pointerCancel = () => { touch = null; cancelPending(); };
+    const click = e => {
         const press = touch;
         touch = null;
-        if (!getSettings().reading.tapToRead || !press || e.timeStamp - press.time > 600 || Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) return;
+        cancelPending();
+        const repeated = e.detail > 1 || e.timeStamp - lastClick <= SINGLE_TAP_DELAY;
+        lastClick = e.timeStamp;
+        const reading = getSettings().reading;
+        if (repeated || !reading.tapToRead || !press || e.timeStamp - press.time > 600 || Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) return;
         if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || !document.getSelection()?.isCollapsed) return;
         const target = e.target;
         const body = target.closest?.('.mes_text');
@@ -74,55 +90,53 @@ export function installTapReading(chat) {
         const mes = body.closest('.mes');
         if (!mes) return;
         const mesId = Number(mes.getAttribute('mesid'));
-        const tapId = uuid();
         const snap = snapshot(mesId);
-        if (!snap) {
-            const message = '当前回复已变化，无法定位；请重新点击原文。';
-            emitTap({ tapId, state: 'not-found', reason: 'stale', message, mesId });
-            return;
-        }
-        emitTap({ tapId, state: 'locating', mesId, x: e.clientX, y: e.clientY });
+        if (!snap) return;
         const point = atPoint(e);
-        if (!point || !body.contains(point.node)) {
-            const reason = 'no-character';
-            const message = tapFailureMessage(reason);
-            emitTap({ tapId, state: 'not-found', reason, message, mesId });
-            toast('info', message);
-            return;
-        }
+        if (!point || !body.contains(point.node)) return;
         const block = point.node.parentElement?.closest(BLOCK);
         const full = textAt(body, point.node, point.offset);
         const local = block && body.contains(block) && block !== body ? textAt(block, point.node, point.offset) : full;
-        const result = locateReadingResult(snap.text, snap.opts, segFor(snap).units, { block: local.text, at: local.at, full: full.text, fullAt: full.at });
-        if (!result.hit) {
-            const reason = result.reason;
-            const message = tapFailureMessage(reason);
-            emitTap({ tapId, state: 'not-found', reason, message, mesId });
-            toast('info', message);
-            return;
-        }
-        if (!isCurrent(snap)) {
-            const reason = 'stale';
-            const message = '这条回复刚刚发生变化，请重新点选。';
-            emitTap({ tapId, state: 'not-found', reason, message, mesId });
-            toast('info', message);
-            return;
-        }
-        const hit = result.hit;
-        emitTap({ tapId, state: 'ready', mesId, sentence: hit.sentence, start: hit.sentenceStart, end: hit.sentenceEnd, unitIndex: hit.unitIndex, x: e.clientX, y: e.clientY });
-        void readMessage(mesId, {
-            line: hit.line,
-            sentence: hit.sentence,
-            sentenceStart: hit.sentenceStart,
-            sentenceEnd: hit.sentenceEnd,
-            sentenceIndex: hit.sentenceIndex,
-            unitIndex: hit.unitIndex,
-            unitStart: hit.unitStart,
-            unitEnd: hit.unitEnd,
-            tapId,
-            tapX: e.clientX,
-            tapY: e.clientY,
-            mode: 'audiobook',
-        });
-    });
+        const units = segFor(snap).units;
+        const { hit } = locateReadingResult(snap.text, snap.opts, units, { block: local.text, at: local.at, full: full.text, fullAt: full.at });
+        if (!hit || (reading.tapScope !== 'all' && (units[hit.unitIndex]?.kind !== 'quote' || hit.unitStart !== units[hit.unitIndex].start))) return;
+        const scope = reading.tapScope;
+        const nodeText = point.node.data;
+        const tapX = e.clientX;
+        const tapY = e.clientY;
+        // Preserve the mobile playback gesture before the single-click confirmation timer.
+        unlock();
+        pending = setTimeout(() => {
+            pending = null;
+            const currentReading = getSettings().reading;
+            if (e.defaultPrevented || !currentReading.tapToRead || currentReading.tapScope !== scope
+                || !isCurrent(snap) || !body.isConnected || !body.contains(point.node) || point.node.data !== nodeText
+                || !document.getSelection()?.isCollapsed) return;
+            const tapId = uuid();
+            emitTap({ tapId, state: 'ready', mesId, sentence: hit.sentence, start: hit.sentenceStart, end: hit.sentenceEnd, unitIndex: hit.unitIndex, x: tapX, y: tapY });
+            void readMessage(mesId, {
+                line: hit.line,
+                sentence: hit.sentence,
+                sentenceStart: hit.sentenceStart,
+                sentenceEnd: hit.sentenceEnd,
+                sentenceIndex: hit.sentenceIndex,
+                unitIndex: hit.unitIndex,
+                unitStart: hit.unitStart,
+                unitEnd: hit.unitEnd,
+                tapId,
+                tapX,
+                tapY,
+                mode: 'audiobook',
+            });
+        }, SINGLE_TAP_DELAY);
+    };
+    chat.addEventListener('pointerdown', pointerDown, { passive: true });
+    chat.addEventListener('pointercancel', pointerCancel, { passive: true });
+    chat.addEventListener('click', click);
+    return () => {
+        cancelPending();
+        chat.removeEventListener('pointerdown', pointerDown);
+        chat.removeEventListener('pointercancel', pointerCancel);
+        chat.removeEventListener('click', click);
+    };
 }

@@ -110,7 +110,7 @@ export async function openGrammarReview() {
     const status = h('small', { class: 'stab-grammar-status', 'aria-live': 'polite' });
     const ignoreFormattingCheckbox = h('input', {
         type: 'checkbox',
-        checked: getSettings().reading.ignorePunctuation !== false,
+        checked: getSettings().grammar?.ignoreFormatting !== false,
         'aria-label': '忽略标点和格式建议',
     });
     const ignoreFormattingLabel = h('label', { class: 'stab-grammar-formatting-option' }, ignoreFormattingCheckbox, ' 忽略标点和格式');
@@ -348,8 +348,8 @@ export async function openGrammarReview() {
     });
 
     ignoreFormattingCheckbox.addEventListener('change', () => {
-        const reading = getSettings().reading;
-        reading.ignorePunctuation = ignoreFormattingCheckbox.checked;
+        const grammar = getSettings().grammar ??= {};
+        grammar.ignoreFormatting = ignoreFormattingCheckbox.checked;
         saveSettings();
         sequence++;
         request?.abort();

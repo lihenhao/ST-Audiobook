@@ -30,6 +30,7 @@ const DEFAULTS = Object.freeze({
     voices: [],
     defaultVoice: '',
     voicesMigrated: false,
+    grammar: { ignoreFormatting: true },
     autoAssign: true,
     reading: {
         mode: 'audiobook',
@@ -43,6 +44,7 @@ const DEFAULTS = Object.freeze({
         skipStart: '',
         skipEnd: '',
         tapToRead: false,
+        tapScope: 'quotes',
         ignorePunctuation: true,
         showCachedMarkers: true,
     },

@@ -79,7 +79,7 @@ export function removeVoice(id) {
     s.voices = s.voices.filter(v => v.id !== id);
     for (const cast of Object.values(s.casts)) {
         for (const slot of ['narrator', 'user', 'unknown']) if (cast[slot] === id) delete cast[slot];
-        for (const c of cast.chars ?? []) {
+        for (const c of [...(cast.chars ?? []), ...(cast.hiddenChars ?? [])]) {
             if (c.voice === id) {
                 delete c.voice;
                 delete c.auto;

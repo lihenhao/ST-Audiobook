@@ -323,7 +323,7 @@ test('grammar review cancellation clears its pending indicator and formatting pr
     preference.checked = false;
     preference.dispatchEvent({ type: 'change' });
     await waitForUi();
-    assert.equal(getSettings().reading.ignorePunctuation, false);
+    assert.equal(getSettings().grammar.ignoreFormatting, false);
     assert.ok(saved > 0);
     assert.equal(find(MockPopup.instances.at(-1).content, node => node.className === 'stab-grammar-status').textContent, '标点和格式偏好已保存；检查结果已清除，请重新检查。');
 });

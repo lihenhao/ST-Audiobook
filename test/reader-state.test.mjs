@@ -271,6 +271,67 @@ test('provider failure is reported, and an ended sentence emits finished with id
     assert.ok(f.timers.every(timer => timer.cleared));
 });
 
+test('replay and regenerate controls restart an active sentence without leaving old audio running', async t => {
+    const f = fixture(t);
+    const first = readMessage(0, tap());
+    await until(() => playback.length === 1);
+    playback[0].start.resolve();
+    await until(() => readingState().state === 'playing');
+
+    const playing = readingState();
+    readerBus.emit('control', { ...playing, action: 'replay' });
+    await until(() => playback.length === 2);
+    assert.equal(playback[0].audio.paused, true);
+    assert.equal(f.requests.length, 1);
+    assert.notEqual(readingState().taskId, playing.taskId);
+    playback[1].start.resolve();
+    await until(() => readingState().state === 'playing');
+
+    const replaying = readingState();
+    readerBus.emit('control', { ...replaying, action: 'regenerate' });
+    await until(() => playback.length === 3);
+    assert.equal(playback[1].audio.paused, true);
+    assert.equal(f.requests.length, 2);
+    assert.notEqual(readingState().taskId, replaying.taskId);
+    playback[2].start.resolve();
+    await until(() => readingState().state === 'playing');
+    stopReading();
+    await first;
+    await flush();
+});
+
+test('sentence terminal controls replay cached audio and regenerate it on demand', async t => {
+    const f = fixture(t);
+    const first = readMessage(0, tap());
+    await until(() => playback.length === 1);
+    playback[0].start.resolve();
+    await until(() => readingState().state === 'playing');
+    playback[0].audio.onended();
+    await first;
+    const finished = f.taps.at(-1);
+    assert.equal(finished.state, 'finished');
+    assert.ok(finished.identity);
+    assert.equal(finished.chatId, 'reader-state');
+
+    readerBus.emit('control', { ...finished, action: 'replay' });
+    await until(() => playback.length === 2);
+    assert.equal(f.requests.length, 1);
+    playback[1].start.resolve();
+    await until(() => readingState().state === 'playing');
+    playback[1].audio.onended();
+    await until(() => !isReading());
+
+    const replayed = f.taps.at(-1);
+    readerBus.emit('control', { ...replayed, action: 'regenerate' });
+    await until(() => playback.length === 3);
+    assert.equal(f.requests.length, 2);
+    playback[2].start.resolve();
+    await until(() => readingState().state === 'playing');
+    playback[2].audio.onended();
+    await until(() => !isReading());
+    assert.equal(f.taps.at(-1).state, 'finished');
+});
+
 test('numeric line diagnosis targets the requested line and fails instead of reporting finished', async t => {
     const f = fixture(t);
     assert.equal(await readMessage(0, tap('Missing.', { line: 99 })), false);
@@ -322,7 +383,7 @@ test('floating sentence status persists across scroll, shows wait and controls, 
     const task = readMessage(0, options);
     await until(() => f.requests.length === 1);
     const status = body.children.find(node => node.className.includes('stab-fab-tap-status'));
-    const [label, elapsed, pause, stop] = status.children;
+    const [label, elapsed, pause, stop, replay, regenerate] = status.children;
     assert.equal(status.hidden, false);
     assert.match(label.textContent, /First sentence/);
     assert.equal(status.style.pointerEvents, 'auto');
@@ -351,4 +412,11 @@ test('floating sentence status persists across scroll, shows wait and controls, 
     assert.equal(status.style.display, 'none');
     assert.equal(label.textContent, '');
     assert.equal(elapsed.textContent, '');
+    setFabTapStatus({ taskId: 'playing-task', state: 'playing', mesId: 0, sentence: 'First sentence.' });
+    assert.equal(replay.hidden, false);
+    assert.equal(regenerate.hidden, false);
+    assert.equal(elapsed.hidden, true);
+    setFabStatus({ state: 'synthesizing', mesId: 0 });
+    assert.equal(status.hidden, true);
+    assert.equal(body.children.find(node => node.className.includes('stab-fab-status')).hidden, false);
 });

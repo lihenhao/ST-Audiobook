@@ -15,6 +15,8 @@ let tapLabel = null;
 let tapElapsed = null;
 let tapPause = null;
 let tapStop = null;
+let tapReplay = null;
+let tapRegenerate = null;
 let tapState = null;
 let tapCleanup;
 let fabState = { state: 'idle' };
@@ -67,16 +69,20 @@ function placeFab() {
 function makeFab() {
     fabStatus = h('span', { class: 'stab-fab-status', 'aria-live': 'polite', hidden: true });
     const control = action => {
-        if (tapState?.taskId) readerBus.emit('control', { taskId: tapState.taskId, action });
+        const detail = { ...tapState, action };
+        if (action === 'replay' || action === 'regenerate') readerBus.emit('control', detail);
+        else if (tapState?.taskId) readerBus.emit('control', detail);
     };
     tapLabel = h('span', { 'aria-live': 'polite' });
     tapElapsed = h('span', { 'aria-live': 'off' });
-    tapPause = h('button', { type: 'button', class: 'stab-icon-btn', 'aria-label': '暂停这句话', onclick: () => control('pause') }, '暂停');
-    tapStop = h('button', { type: 'button', class: 'stab-icon-btn', 'aria-label': '停止这句话', onclick: () => control('stop') }, '停止');
-    tapStatus = h('span', {
+    tapPause = h('button', { type: 'button', class: 'stab-icon-btn stab-tap-control', 'aria-label': '暂停这句话', onclick: () => control('pause') }, '暂停');
+    tapStop = h('button', { type: 'button', class: 'stab-icon-btn stab-tap-control', 'aria-label': '停止这句话', onclick: () => control('stop') }, '停止');
+    tapReplay = h('button', { type: 'button', class: 'stab-icon-btn stab-tap-control', 'aria-label': '重播这句话', onclick: () => control('replay') }, '重播');
+    tapRegenerate = h('button', { type: 'button', class: 'stab-icon-btn stab-tap-control', 'aria-label': '重新合成这句话', onclick: () => control('regenerate') }, '重新合成');
+    tapStatus = h('div', {
         class: 'stab-fab-tap-status', hidden: true,
-        style: { pointerEvents: 'auto', display: 'flex', alignItems: 'center', gap: '6px' },
-    }, tapLabel, tapElapsed, tapPause, tapStop);
+        style: { pointerEvents: 'auto', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' },
+    }, tapLabel, tapElapsed, tapPause, tapStop, tapReplay, tapRegenerate);
     fab = h('button', { type: 'button', id: 'stab-fab', class: 'stab-fab', title: '有声书', 'aria-label': '打开有声书面板' }, icon('fa-headphones'));
     let start = null;
     let dragging = false;
@@ -221,6 +227,12 @@ export function togglePanel() {
 export function setFabStatus(state) {
     fabState = state ?? { state: 'idle' };
     if (!fab || !fabStatus) return;
+    if (state?.tapId) {
+        fabStatus.hidden = true;
+        fabStatus.textContent = '';
+        return;
+    }
+    if (state?.state && state.state !== 'idle') setFabTapStatus(null);
     const labels = {
         analyzing: ['正在准备', 'fa-magnifying-glass'],
         'checking-cache': ['正在检查缓存', 'fa-magnifying-glass'],
@@ -273,24 +285,32 @@ export function setFabTapStatus(detail) {
     };
     const label = labels[detail?.state] ?? '';
     const sentence = detail?.sentence?.replace(/\s+/g, ' ').trim();
-    const elapsed = detail?.taskId ? Math.floor((detail.waitMs ?? 0) / 1000) : null;
+    const waiting = ['locating', 'analyzing', 'checking-cache', 'synthesizing', 'starting'].includes(detail?.state);
+    const elapsed = waiting ? Math.floor((detail?.waitMs ?? 0) / 1000) : null;
     tapStatus.hidden = !label || !fabVisible;
     tapStatus.className = `stab-fab-tap-status${label ? ` stab-tap-${detail.state}` : ''}`;
-    tapLabel.textContent = label ? `${label}${detail.attempt > 1 ? `（重试 ${detail.attempt - 1}）` : ''}${sentence ? ` · ${sentence.slice(0, 28)}` : ''}` : '';
+    tapLabel.textContent = label ? `${label}${detail.attempt > 1 ? `（重试 ${detail.attempt - 1}）` : ''}${sentence ? ` · ${sentence.slice(0, 28)}` : ''}${detail?.message ? `：${detail.message}` : ''}` : '';
     tapElapsed.textContent = elapsed == null ? '' : `已等待 ${elapsed} 秒`;
+    tapElapsed.hidden = elapsed == null;
     tapStatus.title = [sentence, detail?.message].filter(Boolean).join('\n');
-    const controllable = !!detail?.taskId && busy.includes(detail.state);
+    const controllable = !!detail?.taskId && ['analyzing', 'checking-cache', 'synthesizing', 'cached', 'starting', 'playing', 'paused'].includes(detail.state);
     tapPause.hidden = !controllable;
     tapStop.hidden = !controllable;
+    const canRestart = ['playing', 'paused', 'finished', 'stopped', 'failed'].includes(detail?.state);
+    tapReplay.hidden = !canRestart || detail?.mesId == null;
+    tapRegenerate.hidden = tapReplay.hidden;
     tapPause.textContent = detail?.state === 'paused' ? '继续' : '暂停';
     tapPause.setAttribute('aria-label', detail?.state === 'paused' ? '继续这句话' : '暂停这句话');
     tapStop.textContent = ['playing', 'paused'].includes(detail?.state) ? '停止' : '取消';
     tapStop.setAttribute('aria-label', `${tapStop.textContent}这句话`);
-    // Inline display supports the controls without touching the shared stylesheet.
     tapStatus.style.display = tapStatus.hidden ? 'none' : 'flex';
+    fabStatus.hidden = true;
+    fabStatus.textContent = '';
     if (label) {
         placeFab();
-        if (!controllable) tapCleanup = setTimeout(() => setFabTapStatus(null), 4500);
+        clearTimeout(tapCleanup);
+        if (!controllable && ['finished', 'stopped', 'failed', 'cancelled'].includes(detail.state)) tapCleanup = setTimeout(() => setFabTapStatus(null), 30000);
+        else if (!controllable) tapCleanup = setTimeout(() => setFabTapStatus(null), 4500);
     }
 }
 

@@ -4,7 +4,7 @@ import { audioFor, hasCachedAudio, splitForSpeech } from './audio-cache.js';
 import * as player from './player.js';
 import { getSettings } from './settings.js';
 import { describeTtsError } from './tts/index.js';
-import { ctx, emitter, isAbort, toast } from './util.js';
+import { ctx, emitter, isAbort, toast, uuid } from './util.js';
 
 export const readerBus = emitter();
 let active;
@@ -90,6 +90,33 @@ export function readMessage(mesId, options = {}) {
     return start(snap, options, key);
 }
 
+function replayTap(detail, force = false) {
+    if (!detail?.tapKey || detail.mesId == null || detail.identity == null || detail.chatId == null) return;
+    if (active && active.options.tapId !== detail.taskId) return;
+    const snap = snapshot(detail.mesId);
+    if (!snap || snap.identity !== detail.identity || snap.chatId !== detail.chatId) return;
+    const key = tapKey(snap, detail);
+    if (key !== detail.tapKey) return;
+    if (active) stopReading('stopped');
+    const options = {
+        ...detail,
+        tapId: uuid(),
+        forceSynthesis: force,
+    };
+    delete options.taskId;
+    delete options.tapKey;
+    delete options.identity;
+    delete options.chatId;
+    delete options.mesId;
+    delete options.startedAt;
+    delete options.elapsedMs;
+    delete options.waitMs;
+    delete options.waiting;
+    delete options.attempt;
+    delete options.retrying;
+    void start(snap, options, key);
+}
+
 function tapKey(snap, options = {}) {
     // Lazy cast initialization must not change the key on the very next tap.
     const cast = getCast(snap.scope);
@@ -119,6 +146,9 @@ function tapState(task, update) {
         ...update,
         ...tapFields(task.options),
         taskId: task.options.tapId,
+        tapKey: task.tapKey,
+        identity: task.snap.identity,
+        chatId: task.snap.chatId,
         mesId: task.snap.mesId,
         startedAt: task.startedAt,
         elapsedMs: Math.max(0, Date.now() - task.startedAt),
@@ -146,6 +176,8 @@ function tapFields(options = {}) {
         sentenceStart: options.sentenceStart,
         sentenceEnd: options.sentenceEnd,
         unitIndex: options.unitIndex,
+        line: options.line,
+        mode: options.mode,
         tapX: options.tapX,
         tapY: options.tapY,
     };
@@ -213,8 +245,10 @@ function start(snap, options = {}, key = null) {
         if (!isAbort(err) && current(task, snap)) {
             task.tapFinal = 'failed';
             publish(task, { state: 'failed', message: err.message });
-            readerBus.emit('error', err.message);
-            toast('error', err.message);
+            if (!task.options.tapId) {
+                readerBus.emit('error', err.message);
+                toast('error', err.message);
+            }
         }
         return false;
     }).finally(() => {
@@ -241,7 +275,7 @@ async function run(task, snap) {
             return false;
         }
         if (reading.mode === 'dialogue') throw new Error(describeError(err));
-        toast('warning', `${describeError(err)} 本条按引号规则朗读。`);
+        if (!task.options.tapId) toast('warning', `${describeError(err)} 本条按引号规则朗读。`);
         record = await getRecord(snap);
     }
     if (!current(task, snap)) return false;
@@ -271,7 +305,7 @@ async function run(task, snap) {
             publish(task, { state: cached ? 'cached' : 'synthesizing' });
             let blob;
             try {
-                blob = await audioFor(voice.provider, part, voice, { signal: task.ctrl.signal });
+                blob = await audioFor(voice.provider, part, voice, { signal: task.ctrl.signal, force: task.options.forceSynthesis === true });
             } catch (err) {
                 if (!current(task, snap) || ticket !== task.jump) break;
                 throw new Error(describeTtsError(voice.provider, err));
@@ -299,7 +333,7 @@ async function run(task, snap) {
         const message = describeNoClips({ lines, reading, speaker, cast, lineNumber: line ?? null });
         task.tapFinal = 'failed';
         publish(task, { state: 'failed', message });
-        toast('info', message);
+        if (!task.options.tapId) toast('info', message);
     }
     return played;
 }
@@ -339,11 +373,16 @@ export function togglePause() {
     if (!task.paused) task.wake?.();
 }
 
-// Floating controls carry a task ID so an obsolete control cannot stop a newer sentence.
-readerBus.on('control', ({ taskId, action } = {}) => {
-    if (!taskId || active?.options.tapId !== taskId) return;
-    if (action === 'stop') stopReading(active.played ? 'stopped' : 'cancelled');
-    else if (action === 'pause') togglePause();
+readerBus.on('control', detail => {
+    const { taskId, action } = detail ?? {};
+    if (action === 'replay' || action === 'regenerate') {
+        replayTap(detail, action === 'regenerate');
+        return;
+    }
+    if (taskId && active?.options.tapId === taskId) {
+        if (action === 'stop') stopReading(active.played ? 'stopped' : 'cancelled');
+        else if (action === 'pause') togglePause();
+    }
 });
 
 export function stepReading(direction) {

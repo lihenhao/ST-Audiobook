@@ -4,6 +4,7 @@ import { buildMask, segmentMessage, hasScopedTagContent } from '../src/text/segm
 import { analysisBus, buildLines, cancelAll, ensureAnalysis, isCurrent, jobFor, previewSegments, segFor, snapshot } from '../src/analysis/engine.js';
 import { initSettings } from '../src/settings.js';
 import { buildFilterView } from '../src/ui/filter-view.js';
+import { readMessage, readingState, stopReading } from '../src/reader.js';
 
 const include = { filterMode: 'include', onlyTags: ['content'] };
 const texts = (raw, options = include) => segmentMessage(raw, options).units.map(unit => unit.text);
@@ -293,8 +294,8 @@ test('draft preview cache uses effective options and matches subsequently saved 
     assert.deepEqual(previewSegments(snap, excludeDraft).units.map(unit => unit.text), ['outsideinside', 'other-safe']);
 });
 
-// Minimal DOM surface used by the real filter view. Browser rendering is owned
-// by the main task; these tests exercise draft, validation and button handlers.
+// Minimal DOM surface used by the real filter view. These tests exercise
+// autosave, validation, deduplication and complete preview output.
 class FixtureNode {
     constructor(tag = '', text = '') {
         this.tagName = tag;
@@ -340,79 +341,296 @@ function filterViewFixture(t) {
     };
 }
 
-test('preview before save uses current controls, invalidates stale output, then matches saved analysis', t => {
+function assertPreview(ui, expected) {
+    assert.equal(ui.output.hidden, false);
+    assert.equal(ui.output.textContent, [
+        ...expected.map((text, index) => `【片段 ${index + 1} 开始】\n${text}\n【片段 ${index + 1} 结束】`),
+        `【预览结束：共 ${expected.length} 个片段】`,
+    ].join('\n\n'));
+}
+
+test('valid input autosaves immediately, keeps typed text and refreshes saved segmentation', t => {
     setupAnalysis();
     settings.reading.filterMode = 'exclude';
     c.chat = [message('outside<content>inside<status>hidden</status></content><other>other-safe</other>')];
+    const savedBefore = saves;
     const ui = filterViewFixture(t);
     const mode = ui.input('正文过滤方式');
     const only = ui.input('只看这些标签');
-    const baseline = structuredClone(settings.reading);
-    const savedBefore = saves;
-    mode.value = 'include';
-    mode.fire('change');
-    only.value = '<OTHER>';
-    only.fire('input');
-    ui.button('预览过滤结果').fire('click');
-    assert.equal(ui.output.textContent, 'other-safe');
-    assert.match(ui.status.textContent, /尚未保存/);
-    assert.deepEqual(settings.reading, baseline);
+    assertPreview(ui, ['outsideinside', 'other-safe']);
     assert.equal(saves, savedBefore);
+    assert.equal(ui.button('保存过滤设置'), undefined);
+    assert.equal(ui.root.children[0], ui.status);
+    assert.equal(ui.root.children[1], ui.button('刷新预览'));
+    mode.value = 'include';
+    mode.fire('input');
+    mode.fire('change');
+    assert.equal(saves, savedBefore + 1);
+    assertPreview(ui, ['inside']);
+    only.value = ' <OTHER>  ';
+    only.fire('input');
+    assert.equal(settings.reading.onlyTags, 'other');
+    assert.equal(only.value, ' <OTHER>  ');
+    assert.match(ui.status.textContent, /已自动保存/);
+    assert.equal(saves, savedBefore + 2);
+    assertPreview(ui, ['other-safe']);
+    only.fire('change');
+    ui.button('刷新预览').fire('click');
+    assert.equal(saves, savedBefore + 2);
+    assert.equal(only.value, ' <OTHER>  ');
     only.value = 'content';
     only.fire('input');
-    assert.equal(ui.output.hidden, true);
-    assert.equal(ui.output.textContent, '');
-    ui.button('预览过滤结果').fire('click');
-    assert.equal(ui.output.textContent, 'inside');
-    ui.button('保存过滤设置').fire('click');
-    assert.match(ui.status.textContent, /已保存/);
-    assert.equal(saves, savedBefore + 1);
-    assert.equal(ui.output.textContent, segFor(snapshot(0)).units.map(unit => unit.text).join('\n'));
+    assert.equal(saves, savedBefore + 3);
+    assertPreview(ui, segFor(snapshot(0)).units.map(unit => unit.text));
     assert.equal(ui.input('范围内再剔除的标签').value, 'status');
 });
 
-test('preview and save share validation and clear prior results on failure', t => {
+test('initial preview includes more than six complete segments, translations and the final ending', t => {
+    setupAnalysis();
+    const paragraphs = Array.from({ length: 8 }, (_, i) => `第${i + 1}段开头${'完整正文'.repeat(80)}第${i + 1}段结尾。`);
+    c.chat = [message(['<content>“Hello.”\n(你好。)</content>', ...paragraphs.map(text => `<content>${text}</content>`)].join('\n'))];
+    const savedBefore = saves;
+    const ui = filterViewFixture(t);
+    assertPreview(ui, ['Hello.（你好。）', ...paragraphs]);
+    assert.equal((ui.output.textContent.match(/【片段 \d+ 开始】/g) ?? []).length, 9);
+    assert.equal((ui.output.textContent.match(/【片段 \d+ 结束】/g) ?? []).length, 9);
+    assert.doesNotMatch(ui.output.textContent, /\.\.\.|…/);
+    assert.ok(ui.output.textContent.endsWith('第8段结尾。\n【片段 9 结束】\n\n【预览结束：共 9 个片段】'));
+    assert.equal(saves, savedBefore);
+});
+
+test('invalid and incomplete inputs retain last valid settings and preview without saving', t => {
     setupAnalysis();
     c.chat = [message('<content>safe</content>')];
     const ui = filterViewFixture(t);
     const only = ui.input('只看这些标签');
     const tags = ui.input('范围内再剔除的标签');
     const start = ui.input('自动剔除开始标记');
+    const end = ui.input('自动剔除结束标记');
     const savedBefore = saves;
     const baseline = structuredClone(settings.reading);
-    for (const [change, error] of [
-        [() => { only.value = ''; }, /请填写要读取/],
-        [() => { only.value = '中文'; }, /标签名只填英文/],
-        [() => { only.value = 'content'; tags.value = 'status="bad"'; }, /标签名只填英文/],
-        [() => { tags.value = ''; start.value = '[start]'; }, /开始和结束标记都填上/],
+    for (const [control, value, error] of [
+        [only, '', /请填写要读取/],
+        [only, '中文', /标签名只填英文/],
+        [only, '<content', /标签名只填英文/],
+        [only, '<content/', /标签名只填英文/],
+        [tags, 'status="bad"', /标签名只填英文/],
+        [tags, '<status', /标签名只填英文/],
+        [start, '[start]', /开始和结束标记都填上/],
+        [end, '[/start]', /开始和结束标记都填上/],
     ]) {
-        for (const label of ['预览过滤结果', '保存过滤设置']) {
-            only.value = 'content'; tags.value = 'status'; start.value = '';
-            ui.button('预览过滤结果').fire('click');
-            assert.equal(ui.output.hidden, false);
-            change();
-            ui.button(label).fire('click');
+        only.value = 'content'; tags.value = 'status'; start.value = ''; end.value = '';
+        control.value = value;
+        for (const event of ['input', 'change', 'refresh']) {
+            if (event === 'refresh') ui.button('刷新预览').fire('click');
+            else control.fire(event);
+            assert.match(ui.status.textContent, /尚未生效，沿用上次有效设置/);
             assert.match(ui.status.textContent, error);
-            assert.equal(ui.output.textContent, '');
-            assert.equal(ui.output.hidden, true);
+            assertPreview(ui, ['safe']);
             assert.deepEqual(settings.reading, baseline);
             assert.equal(saves, savedBefore);
+            assert.equal(control.value, value);
         }
     }
+    end.value = '';
+    end.fire('input');
+    assert.match(ui.status.textContent, /已自动保存/);
+    assert.equal(saves, savedBefore);
 });
 
-test('optional inner exclusions can be empty and inactive include names do not block exclude mode', t => {
+test('marker pairs apply together and preserve raw input until and after change', t => {
+    setupAnalysis();
+    c.chat = [message('<content>before[private]hidden[/private]after</content>')];
+    const ui = filterViewFixture(t);
+    const start = ui.input('自动剔除开始标记');
+    const end = ui.input('自动剔除结束标记');
+    const thoughts = descendants(ui.root).find(node => node.getAttribute('type') === 'checkbox');
+    const savedBefore = saves;
+    start.value = ' [private] ';
+    start.fire('input');
+    thoughts.checked = false;
+    thoughts.fire('input');
+    assert.equal(settings.reading.skipStart, '');
+    assert.equal(settings.reading.thoughts, true);
+    assert.equal(saves, savedBefore);
+    assertPreview(ui, ['before[private]hidden[/private]after']);
+    end.value = ' [/private] ';
+    end.fire('input');
+    assert.equal(settings.reading.skipStart, '[private]');
+    assert.equal(settings.reading.skipEnd, '[/private]');
+    assert.equal(settings.reading.thoughts, false);
+    assert.equal(start.value, ' [private] ');
+    assert.equal(end.value, ' [/private] ');
+    assertPreview(ui, ['before', 'after']);
+    end.fire('change');
+    thoughts.fire('change');
+    assert.equal(saves, savedBefore + 1);
+    start.value = '';
+    start.fire('input');
+    assert.equal(settings.reading.skipStart, '[private]');
+    assertPreview(ui, ['before', 'after']);
+    end.value = '';
+    end.fire('input');
+    assert.equal(saves, savedBefore + 2);
+    assertPreview(ui, ['before[private]hidden[/private]after']);
+});
+
+test('equivalent tag sets deduplicate without reordering typed input or changing other reading options', t => {
+    setupAnalysis();
+    Object.assign(settings.reading, { onlyTags: 'content, other', skipTags: 'status, details' });
+    c.chat = [message('<content>safe</content><other>ending</other>')];
+    const ui = filterViewFixture(t);
+    const only = ui.input('只看这些标签');
+    const tags = ui.input('范围内再剔除的标签');
+    const savedBefore = saves;
+    only.value = ' <OTHER>， content ; OTHER  ';
+    only.fire('input');
+    only.fire('change');
+    tags.value = 'DETAILS、<status>, details ';
+    tags.fire('input');
+    tags.fire('change');
+    assert.equal(saves, savedBefore);
+    assert.equal(only.value, ' <OTHER>， content ; OTHER  ');
+    assert.equal(tags.value, 'DETAILS、<status>, details ');
+    settings.reading.translation = 'both';
+    only.value = 'other';
+    only.fire('input');
+    assert.equal(settings.reading.translation, 'both');
+    assert.equal(only.value, 'other');
+    assert.equal(tags.value, 'DETAILS、<status>, details ');
+    assert.equal(saves, savedBefore + 1);
+    assertPreview(ui, ['ending']);
+    settings.reading.translation = 'original';
+});
+
+test('optional inner exclusions autosave empty and inactive invalid include names are never persisted', t => {
     setupAnalysis();
     c.chat = [message('outside<content>inside<status>nested</status></content>')];
     const ui = filterViewFixture(t);
+    const savedBefore = saves;
     ui.input('范围内再剔除的标签').value = '';
-    ui.button('预览过滤结果').fire('click');
-    assert.equal(ui.output.textContent, 'insidenested');
+    ui.input('范围内再剔除的标签').fire('input');
+    assert.equal(settings.reading.skipTags, '');
+    assertPreview(ui, ['insidenested']);
     assert.match(ui.root.textContent, /以下均为可选项/);
+    const only = ui.input('只看这些标签');
+    only.value = '中文';
+    only.fire('input');
+    assert.match(ui.status.textContent, /尚未生效/);
     ui.input('正文过滤方式').value = 'exclude';
     ui.input('正文过滤方式').fire('change');
-    ui.input('只看这些标签').value = '中文';
-    ui.button('预览过滤结果').fire('click');
-    assert.equal(ui.output.textContent, 'outsideinsidenested');
+    assertPreview(ui, ['outsideinsidenested']);
+    assert.equal(settings.reading.filterMode, 'exclude');
+    assert.equal(settings.reading.onlyTags, 'content');
+    assert.equal(only.value, '中文');
+    assert.equal(saves, savedBefore + 2);
     assert.doesNotMatch(ui.status.textContent, /标签名只填英文/);
+});
+
+test('refresh uses latest reply without saving and empty previews clearly finish', t => {
+    setupAnalysis();
+    const savedBefore = saves;
+    const ui = filterViewFixture(t);
+    assert.equal(ui.output.hidden, true);
+    assert.match(ui.root.textContent, /当前没有可预览/);
+    for (const [raw, expected] of [
+        ['<content>new reply</content>', ['new reply']],
+        ['outside only', []],
+        ['<content>latest ending</content>', ['latest ending']],
+    ]) {
+        c.chat = [message(raw)];
+        ui.button('刷新预览').fire('click');
+        assertPreview(ui, expected);
+        assert.equal(saves, savedBefore);
+    }
+    ui.input('正文过滤方式').value = 'exclude';
+    ui.input('正文过滤方式').fire('change');
+    c.chat = [message('<think>hidden</think>')];
+    ui.button('刷新预览').fire('click');
+    assertPreview(ui, []);
+    assert.equal(saves, savedBefore + 1);
+});
+
+test('only effective valid changes cancel active analysis and reading; duplicate events leave both running', async t => {
+    setupAnalysis();
+    c.chat = [message('<content>running analysis and reading</content>')];
+    const oldAudio = globalThis.Audio;
+    globalThis.Audio = class {
+        play() { return Promise.resolve(); }
+        pause() {}
+        load() {}
+        removeAttribute() {}
+    };
+    t.after(() => {
+        if (oldAudio === undefined) delete globalThis.Audio; else globalThis.Audio = oldAudio;
+    });
+    let release;
+    const response = new Promise(resolve => { release = resolve; });
+    request = async (_payload, _options, _extract, signal) => {
+        await new Promise((resolve, reject) => {
+            signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { kind: 'abort' })), { once: true });
+            response.then(resolve);
+        });
+        return { content: '1|N|-|-' };
+    };
+    const fp = snapshot(0).fp;
+    const reading = readMessage(0);
+    t.after(async () => { stopReading(); cancelAll(); release(); await reading; });
+    for (let i = 0; i < 60 && jobFor(fp)?.state !== 'running'; i++) await new Promise(resolve => setImmediate(resolve));
+    const job = jobFor(fp);
+    assert.equal(job?.state, 'running');
+    assert.equal(readingState().state, 'analyzing');
+    const savedBefore = saves;
+    const ui = filterViewFixture(t);
+    const only = ui.input('只看这些标签');
+    const tags = ui.input('范围内再剔除的标签');
+    const assertRunning = () => {
+        assert.equal(job.ctrl.signal.aborted, false);
+        assert.equal(readingState().state, 'analyzing');
+    };
+    assertRunning();
+    only.value = ' <CONTENT>, content ';
+    only.fire('input');
+    only.fire('change');
+    ui.button('刷新预览').fire('click');
+    assertRunning();
+    only.value = '<content';
+    only.fire('input');
+    only.fire('change');
+    assertRunning();
+    assert.equal(saves, savedBefore);
+    only.value = 'content';
+    only.fire('input');
+    assertRunning();
+    tags.value = 'status, details';
+    tags.fire('input');
+    assert.equal(job.ctrl.signal.aborted, true);
+    assert.equal(readingState().state, 'idle');
+    assert.equal(saves, savedBefore + 1);
+    tags.fire('change');
+    ui.button('刷新预览').fire('click');
+    assert.equal(saves, savedBefore + 1);
+    await reading;
+
+    const nextFp = snapshot(0).fp;
+    const nextReading = readMessage(0);
+    t.after(async () => { stopReading(); cancelAll(); release(); await nextReading; });
+    for (let i = 0; i < 60 && jobFor(nextFp)?.state !== 'running'; i++) await new Promise(resolve => setImmediate(resolve));
+    const nextJob = jobFor(nextFp);
+    assert.equal(nextJob?.state, 'running');
+    tags.fire('input');
+    tags.fire('change');
+    ui.button('刷新预览').fire('click');
+    assert.equal(nextJob.ctrl.signal.aborted, false);
+    assert.equal(readingState().state, 'analyzing');
+    assert.equal(saves, savedBefore + 1);
+    const thoughts = descendants(ui.root).find(node => node.getAttribute('type') === 'checkbox');
+    thoughts.checked = false;
+    thoughts.fire('input');
+    assert.equal(settings.reading.thoughts, false);
+    assert.equal(nextJob.ctrl.signal.aborted, true);
+    assert.equal(readingState().state, 'idle');
+    thoughts.fire('change');
+    assert.equal(saves, savedBefore + 2);
+    await nextReading;
 });

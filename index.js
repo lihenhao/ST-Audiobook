@@ -19,7 +19,7 @@ import { installTapReading } from './src/ui/tap-reading.js';
 import { sideLabel, sideReady } from './src/analysis/side-model.js';
 import { ctx, toast } from './src/util.js';
 
-const VERSION = '0.4.1';
+const VERSION = '0.4.2';
 
 function openView(factory) {
     const view = factory();
