@@ -1,344 +1,314 @@
-// Floating button and the panel it opens. The panel holds a stack of views (home, voice picker, …).
+// Floating controls and detail views share one anchor and one navigation session.
 import { readerBus } from '../reader.js';
 import { getSettings, saveSettings } from '../settings.js';
 import { clamp } from '../util.js';
 import { clear, h, icon } from './dom.js';
+import { createOverlayNavigation } from './navigation.js';
 
 const FAB_SIZE = 44;
-const EDGE = 6;
-const DRAG_THRESHOLD = 6;
-
-let fab = null;
-let fabStatus = null;
-let tapStatus = null;
-let tapLabel = null;
-let tapElapsed = null;
-let tapPause = null;
-let tapStop = null;
-let tapReplay = null;
-let tapRegenerate = null;
+const EDGE = 8;
+const ACTIVE = new Set(['analyzing', 'checking-cache', 'cached', 'synthesizing', 'starting', 'playing', 'paused']);
+let anchor, fab, fabStatus, tapStatus, tapLabel, tapPause, tapStop, petals;
+let panel, titleEl, bodyEl, backBtn, navigation;
 let tapState = null;
-let tapCleanup;
 let fabState = { state: 'idle' };
 let fabVisible = true;
-let panel = null;
-let titleEl = null;
-let backBtn = null;
-let bodyEl = null;
-/** @type {{ title: string, el: HTMLElement, onLeave?: () => void }[]} */
+let menuOpen = false;
+let dragging = false;
+let feedbackTimer;
+let homeFactory;
+let actions = [];
 const views = [];
-let homeFactory = null;
 
-function topLimit() {
+function limits() {
     const bar = document.getElementById('top-settings-holder') ?? document.getElementById('top-bar');
-    const bottom = bar?.getBoundingClientRect().bottom ?? 0;
-    return Math.max(bottom, 0) + EDGE;
-}
-
-function bottomLimit() {
     const form = document.getElementById('send_form');
-    const top = form?.getBoundingClientRect().top;
-    const vh = window.innerHeight;
-    const limit = top && top > vh * 0.4 ? top : vh - 120;
-    return limit - FAB_SIZE - EDGE;
+    const formTop = form?.getBoundingClientRect().top;
+    const minimum = Math.max(0, bar?.getBoundingClientRect().bottom ?? 0) + EDGE;
+    const bottom = formTop && formTop > window.innerHeight * 0.4 ? formTop : window.innerHeight - 80;
+    return { minimum, maximum: Math.max(minimum, bottom - FAB_SIZE - EDGE) };
 }
 
 function placeFab() {
+    if (!anchor || dragging) return;
+    const settings = getSettings().floatButton;
+    const { minimum, maximum } = limits();
+    const top = clamp(settings.y * window.innerHeight, minimum, maximum);
+    anchor.style.top = `${Math.round(top)}px`;
+    anchor.style.left = `${settings.side === 'left' ? EDGE : window.innerWidth - FAB_SIZE - EDGE}px`;
+    anchor.style.transform = '';
+    anchor.classList.toggle('stab-left', settings.side === 'left');
+    panel?.classList.toggle('stab-left', settings.side === 'left');
+    const center = clamp(top + FAB_SIZE / 2, 170, Math.max(170, window.innerHeight - 170));
+    if (petals) petals.style.top = `${center - top}px`;
+}
+
+function updateFab() {
     if (!fab) return;
-    const s = getSettings().floatButton;
-    const top = clamp(s.y * window.innerHeight, topLimit(), Math.max(topLimit(), bottomLimit()));
-    fab.style.top = `${Math.round(top)}px`;
-    fab.style.left = s.side === 'left' ? `${EDGE}px` : 'auto';
-    fab.style.right = s.side === 'left' ? 'auto' : `${EDGE}px`;
-    if (fabStatus) {
-        fabStatus.style.top = `${Math.round(top + FAB_SIZE / 2)}px`;
-        fabStatus.style.left = s.side === 'left' ? `${EDGE + FAB_SIZE + 8}px` : 'auto';
-        fabStatus.style.right = s.side === 'left' ? 'auto' : `${EDGE + FAB_SIZE + 8}px`;
-        fabStatus.style.transform = 'translateY(-50%)';
-    }
-    if (tapStatus) {
-        tapStatus.style.top = `${Math.round(top + FAB_SIZE / 2)}px`;
-        tapStatus.style.left = s.side === 'left' ? `${EDGE + FAB_SIZE + 8}px` : 'auto';
-        tapStatus.style.right = s.side === 'left' ? 'auto' : `${EDGE + FAB_SIZE + 8}px`;
-        tapStatus.style.transform = 'translateY(calc(-50% + 38px))';
-    }
-    fab.classList.toggle('stab-left', s.side === 'left');
-    panel?.classList.toggle('stab-left', s.side === 'left');
+    const current = tapState ?? fabState;
+    const glyph = current.state === 'playing' ? 'fa-volume-high' : current.state === 'paused' ? 'fa-pause' : 'fa-headphones';
+    fab.firstElementChild.className = `fa-solid ${glyph}`;
+    fab.classList.toggle('stab-active', menuOpen || panel?.hidden === false);
+    fab.classList.toggle('stab-working', ['analyzing', 'checking-cache', 'cached', 'synthesizing', 'starting'].includes(current.state));
+    fab.setAttribute('aria-expanded', String(menuOpen));
+    fab.setAttribute('aria-label', menuOpen ? '收起有声书快捷菜单' : '打开有声书快捷菜单');
 }
 
-function makeFab() {
-    fabStatus = h('span', { class: 'stab-fab-status', 'aria-live': 'polite', hidden: true });
-    const control = action => {
-        const detail = { ...tapState, action };
-        if (action === 'replay' || action === 'regenerate') readerBus.emit('control', detail);
-        else if (tapState?.taskId) readerBus.emit('control', detail);
-    };
-    tapLabel = h('span', { 'aria-live': 'polite' });
-    tapElapsed = h('span', { 'aria-live': 'off' });
-    tapPause = h('button', { type: 'button', class: 'stab-icon-btn stab-tap-control', 'aria-label': '暂停这句话', onclick: () => control('pause') }, '暂停');
-    tapStop = h('button', { type: 'button', class: 'stab-icon-btn stab-tap-control', 'aria-label': '停止这句话', onclick: () => control('stop') }, '停止');
-    tapReplay = h('button', { type: 'button', class: 'stab-icon-btn stab-tap-control', 'aria-label': '重播这句话', onclick: () => control('replay') }, '重播');
-    tapRegenerate = h('button', { type: 'button', class: 'stab-icon-btn stab-tap-control', 'aria-label': '重新合成这句话', onclick: () => control('regenerate') }, '重新合成');
-    tapStatus = h('div', {
-        class: 'stab-fab-tap-status', hidden: true,
-        style: { pointerEvents: 'auto', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' },
-    }, tapLabel, tapElapsed, tapPause, tapStop, tapReplay, tapRegenerate);
-    fab = h('button', { type: 'button', id: 'stab-fab', class: 'stab-fab', title: '有声书', 'aria-label': '打开有声书面板' }, icon('fa-headphones'));
-    let start = null;
-    let dragging = false;
-    let suppressClick = false;
-    let frame = 0;
-    let dx = 0;
-    let dy = 0;
-
-    fab.addEventListener('pointerdown', e => {
-        if (!e.isPrimary || e.button !== 0) return;
-        const rect = fab.getBoundingClientRect();
-        start = { x: e.clientX, y: e.clientY, id: e.pointerId, left: rect.left, top: rect.top };
-        dragging = false;
-        suppressClick = false;
-        fab.setPointerCapture(e.pointerId);
-    });
-    const move = e => {
-        if (!start || e.pointerId !== start.id) return;
-        const x = e.clientX - start.x;
-        const y = e.clientY - start.y;
-        if (!dragging) {
-            if (x * x + y * y < DRAG_THRESHOLD ** 2) return;
-            dragging = true;
-            fab.classList.add('stab-dragging');
-        }
-        dx = clamp(start.left + x, 0, window.innerWidth - FAB_SIZE) - start.left;
-        dy = clamp(start.top + y, 0, window.innerHeight - FAB_SIZE) - start.top;
-        if (!frame) frame = requestAnimationFrame(() => {
-            frame = 0;
-            fab.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
-            if (fabStatus && !fabStatus.hidden) fabStatus.style.transform = `translate3d(${dx}px, ${dy}px, 0) translateY(-50%)`;
-            if (tapStatus && !tapStatus.hidden) tapStatus.style.transform = `translate3d(${dx}px, ${dy}px, 0) translateY(calc(-50% + 38px))`;
-        });
-    };
-    fab.addEventListener('pointermove', move);
-    const end = e => {
-        if (!start || e.pointerId !== start.id) return;
-        if (e.type === 'pointerup') move(e);
-        const origin = start;
-        start = null;
-        cancelAnimationFrame(frame);
-        frame = 0;
-        fab.style.transform = '';
-        if (fabStatus) fabStatus.style.transform = 'translateY(-50%)';
-        if (tapStatus) tapStatus.style.transform = 'translateY(calc(-50% + 38px))';
-        fab.classList.remove('stab-dragging');
-        if (!dragging) return;
-        dragging = false;
-        suppressClick = true;
-        if (e.type === 'pointerup') {
-            const s = getSettings().floatButton;
-            s.side = origin.left + dx + FAB_SIZE / 2 < window.innerWidth / 2 ? 'left' : 'right';
-            s.y = clamp((origin.top + dy) / window.innerHeight, 0, 1);
-            saveSettings();
-        }
-        placeFab();
-    };
-    fab.addEventListener('pointerup', end);
-    fab.addEventListener('pointercancel', end);
-    fab.addEventListener('lostpointercapture', end);
-    fab.addEventListener('click', e => {
-        if (suppressClick && e.detail) {
-            suppressClick = false;
-            return;
-        }
-        togglePanel();
-    });
-    document.body.append(fab);
-    document.body.append(fabStatus);
-    document.body.append(tapStatus);
+function paintVisibility() {
+    if (anchor) anchor.hidden = !fabVisible;
+    if (fabStatus) fabStatus.hidden = !fabVisible || !!tapState || dragging || menuOpen || panel?.hidden === false || !fabStatus.textContent;
+    if (tapStatus) tapStatus.hidden = !fabVisible || !tapState || dragging || menuOpen || panel?.hidden === false;
+    if (petals) petals.hidden = !fabVisible || !menuOpen;
+    updateFab();
 }
 
-function makePanel() {
-    backBtn = h('button', { type: 'button', class: 'stab-icon-btn stab-back', title: '返回', 'aria-label': '返回', onclick: () => popView() }, icon('fa-arrow-left'));
-    titleEl = h('div', { class: 'stab-title' });
-    bodyEl = h('div', { class: 'stab-body' });
-    panel = h('section', { id: 'stab-panel', class: 'stab-panel', role: 'dialog', 'aria-label': '有声书', hidden: true },
-        h('header', { class: 'stab-head' },
-            backBtn,
-            titleEl,
-            h('button', { type: 'button', class: 'stab-icon-btn', title: '收起', 'aria-label': '收起', onclick: () => closePanel() }, icon('fa-xmark')),
-        ),
-        bodyEl,
-    );
-    panel.addEventListener('keydown', e => {
-        if (e.key === 'Escape') {
-            e.stopPropagation();
-            if (views.length > 1) popView();
-            else closePanel();
-        }
+function renderPetals() {
+    clear(petals);
+    actions.forEach((action, index) => {
+        const angle = (actions.length === 1 ? 0 : -84 + index * 168 / (actions.length - 1)) * Math.PI / 180;
+        const control = h('button', {
+            type: 'button', class: 'stab-petal', title: action.label, 'aria-label': action.label,
+            onclick: () => {
+                if (action.view) {
+                    const view = action.view();
+                    pushView(view.title, view.el, view.onLeave, view.onShow);
+                } else {
+                    closePanel();
+                    action.run?.();
+                }
+            },
+        }, icon(action.icon));
+        control.style.setProperty('--petal-x', `${Math.round(Math.cos(angle) * 112)}px`);
+        control.style.setProperty('--petal-y', `${Math.round(Math.sin(angle) * 140)}px`);
+        petals.append(control);
     });
-    document.body.append(panel);
+}
+
+function hideViews() {
+    while (views.length) views.pop()?.onLeave?.();
+    if (bodyEl) clear(bodyEl);
+    if (panel) panel.hidden = true;
+}
+
+function hideAll() {
+    menuOpen = false;
+    hideViews();
+    paintVisibility();
 }
 
 function render() {
-    const top = views.at(-1);
     clear(bodyEl);
-    if (!top) return;
-    titleEl.textContent = top.title;
-    backBtn.hidden = views.length <= 1;
-    bodyEl.append(top.el);
-    top.onShow?.();
-    bodyEl.scrollTop = 0;
+    const view = views.at(-1);
+    if (!view) {
+        panel.hidden = true;
+        menuOpen = true;
+    } else {
+        titleEl.textContent = view.title;
+        bodyEl.append(view.el);
+        bodyEl.scrollTop = view.scrollTop ?? 0;
+        view.onShow?.();
+        backBtn.textContent = views.length > 1 ? '返回上一页' : '返回快捷菜单';
+        panel.hidden = false;
+        menuOpen = false;
+    }
+    paintVisibility();
 }
 
-export function pushView(title, el, onLeave) {
-    views.push({ title, el, onLeave });
+export function pushView(title, el, onLeave, onShow) {
+    if (!menuOpen && panel.hidden) openPanel();
+    if (views.length) views.at(-1).scrollTop = bodyEl.scrollTop;
+    views.push({ title, el, onLeave, onShow });
+    navigation?.push();
     render();
 }
 
 export function popView() {
-    if (views.length <= 1) return;
-    views.pop()?.onLeave?.();
-    render();
+    if (!views.length) { closePanel(); return; }
+    navigation?.back();
 }
 
 export function openPanel() {
-    if (!panel) return;
-    if (!views.length && homeFactory) {
-        const home = homeFactory();
-        views.push(home);
-        render();
+    if (!anchor || menuOpen || panel.hidden === false) return;
+    if (!actions.length && homeFactory) {
+        navigation?.enter();
+        menuOpen = true;
+        const view = homeFactory();
+        pushView(view.title, view.el, view.onLeave, view.onShow);
+        return;
     }
-    panel.hidden = false;
-    fab?.classList.add('stab-active');
+    navigation?.enter();
+    menuOpen = true;
+    renderPetals();
     placeFab();
+    paintVisibility();
 }
 
 export function closePanel() {
-    if (!panel || panel.hidden) return;
-    panel.hidden = true;
-    fab?.classList.remove('stab-active');
-    while (views.length) views.pop()?.onLeave?.();
-    clear(bodyEl);
+    if (!menuOpen && panel?.hidden !== false) return;
+    navigation?.close();
+    hideAll();
 }
 
 export function togglePanel() {
-    if (panel?.hidden === false) closePanel();
+    if (menuOpen || panel?.hidden === false) closePanel();
     else openPanel();
 }
 
-export function setFabStatus(state) {
-    fabState = state ?? { state: 'idle' };
-    if (!fab || !fabStatus) return;
-    if (state?.tapId) {
-        fabStatus.hidden = true;
-        fabStatus.textContent = '';
-        return;
-    }
-    if (state?.state && state.state !== 'idle') setFabTapStatus(null);
-    const labels = {
-        analyzing: ['正在准备', 'fa-magnifying-glass'],
-        'checking-cache': ['正在检查缓存', 'fa-magnifying-glass'],
-        cached: ['正在读取缓存', 'fa-headphones'],
-        synthesizing: ['正在合成', 'fa-wave-square'],
-        starting: ['正在启动播放', 'fa-headphones'],
-        playing: ['正在播放', 'fa-volume-high'],
-        paused: ['已暂停', 'fa-pause'],
-        error: ['播放失败', 'fa-triangle-exclamation'],
+function makeFab() {
+    fabStatus = h('span', { class: 'stab-fab-status', role: 'status', hidden: true });
+    tapLabel = h('span', { class: 'stab-tap-label', role: 'status', 'aria-live': 'polite' });
+    const control = action => {
+        if (tapState?.taskId) readerBus.emit('control', { taskId: tapState.taskId, action });
     };
-    const [label, glyph] = labels[state?.state] ?? ['', ''];
-    fab.classList.remove(...Object.keys(labels).map(key => `stab-fab-${key}`));
-    fab.classList.toggle(`stab-fab-${state?.state}`, !!labels[state?.state]);
-    fabStatus.hidden = !label || !fabVisible;
-    fabStatus.textContent = label ? `${label}${state.current && state.total ? ` · ${state.current}/${state.total}` : ''}${state.state === 'error' && state.message ? `：${state.message}` : ''}` : '';
-    fabStatus.className = `stab-fab-status${label ? ` stab-fab-${state.state}` : ''}`;
-    fab.classList.toggle('stab-fab-has-status', !!label);
-    const iconEl = fab.firstElementChild;
-    iconEl.className = `fa-solid ${glyph || 'fa-headphones'}`;
-    fab.title = label ? `有声书：${fabStatus.textContent}` : '有声书';
-    fab.setAttribute('aria-label', label ? `有声书，${fabStatus.textContent}；点击打开面板` : '打开有声书面板');
-    placeFab();
+    tapPause = h('button', { type: 'button', class: 'stab-icon-btn', title: '暂停', 'aria-label': '暂停语音', onclick: () => control('pause') }, icon('fa-pause'));
+    tapStop = h('button', { type: 'button', class: 'stab-icon-btn', title: '停止', 'aria-label': '停止语音', onclick: () => control('stop') }, icon('fa-stop'));
+    tapStatus = h('div', { class: 'stab-fab-tap-status', hidden: true }, tapLabel, tapPause, tapStop);
+    petals = h('nav', { class: 'stab-petals', 'aria-label': '有声书快捷菜单', hidden: true });
+    fab = h('button', { type: 'button', id: 'stab-fab', class: 'stab-fab', title: '有声书', 'aria-label': '打开有声书快捷菜单', 'aria-expanded': 'false' }, icon('fa-headphones'));
+    anchor = h('div', { class: 'stab-float-anchor' }, fab, fabStatus, tapStatus, petals);
+    let start = null, frame = 0, dx = 0, dy = 0, suppressClick = false;
+    fab.addEventListener('pointerdown', event => {
+        if (!event.isPrimary || event.button !== 0) return;
+        const rect = anchor.getBoundingClientRect();
+        const bounds = limits();
+        start = { x: event.clientX, y: event.clientY, id: event.pointerId, left: rect.left, top: rect.top, ...bounds };
+        dx = dy = 0;
+        suppressClick = false;
+        fab.setPointerCapture(event.pointerId);
+    });
+    const move = event => {
+        if (!start || start.id !== event.pointerId) return;
+        const x = event.clientX - start.x, y = event.clientY - start.y;
+        if (!dragging && x * x + y * y < 36) return;
+        if (!dragging) {
+            dragging = true;
+            if (menuOpen || panel.hidden === false) closePanel();
+            anchor.classList.add('stab-dragging');
+            anchor.dataset.dragging = 'true';
+            paintVisibility();
+        }
+        dx = clamp(start.left + x, 0, window.innerWidth - FAB_SIZE) - start.left;
+        dy = clamp(start.top + y, start.minimum, start.maximum) - start.top;
+        if (!frame) frame = requestAnimationFrame(() => {
+            frame = 0;
+            anchor.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+        });
+    };
+    const end = event => {
+        if (!start || start.id !== event.pointerId) return;
+        if (event.type === 'pointerup') move(event);
+        const origin = start;
+        start = null;
+        if (frame) cancelAnimationFrame(frame);
+        frame = 0;
+        if (!dragging) return;
+        dragging = false;
+        suppressClick = true;
+        anchor.classList.remove('stab-dragging');
+        delete anchor.dataset.dragging;
+        if (event.type === 'pointerup') {
+            const settings = getSettings().floatButton;
+            settings.side = origin.left + dx + FAB_SIZE / 2 < window.innerWidth / 2 ? 'left' : 'right';
+            settings.y = clamp((origin.top + dy) / window.innerHeight, 0, 1);
+            saveSettings();
+        }
+        placeFab();
+        paintVisibility();
+    };
+    fab.addEventListener('pointermove', move);
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) fab.addEventListener(event, end);
+    fab.addEventListener('click', event => {
+        if (suppressClick && event.detail) { suppressClick = false; return; }
+        togglePanel();
+    });
+    document.body.append(anchor);
+}
+
+function makePanel() {
+    titleEl = h('div', { class: 'stab-title' });
+    bodyEl = h('div', { class: 'stab-body' });
+    backBtn = h('button', { type: 'button', class: 'stab-nav-back', onclick: popView }, '返回快捷菜单');
+    panel = h('section', { id: 'stab-panel', class: 'stab-panel', role: 'dialog', 'aria-label': '有声书', hidden: true },
+        h('header', { class: 'stab-head' }, titleEl,
+            h('button', { type: 'button', class: 'stab-icon-btn', title: '收起', 'aria-label': '收起', onclick: closePanel }, icon('fa-xmark'))),
+        bodyEl,
+        h('footer', { class: 'stab-panel-nav' }, backBtn));
+    panel.addEventListener('keydown', event => {
+        if (event.key !== 'Escape') return;
+        event.stopPropagation();
+        popView();
+    });
+    document.body.append(panel);
+    document.addEventListener('pointerdown', event => {
+        if (!menuOpen || anchor.contains(event.target) || panel.contains(event.target)) return;
+        closePanel();
+    }, { passive: true });
+}
+
+export function setFabStatus(detail) {
+    fabState = detail ?? { state: 'idle' };
+    if (!fabStatus) return;
+    if (detail?.tapId) { fabStatus.textContent = ''; paintVisibility(); return; }
+    if (ACTIVE.has(fabState.state) || fabState.state === 'error') setFabTapStatus(null);
+    const labels = {
+        analyzing: getSettings().analysis.method === 'rules' ? '准备中' : '识别整条回复',
+        'checking-cache': '准备中', cached: '准备中', synthesizing: '合成中',
+        starting: '准备播放', playing: '播放中', paused: '已暂停', error: '播放失败',
+    };
+    fabStatus.textContent = labels[fabState.state] ?? '';
+    fabStatus.title = fabState.message ?? '';
+    paintVisibility();
 }
 
 export function setFabTapStatus(detail) {
     if (!tapStatus) return;
-    // A locating/missed tap is not a replacement playback task. Keep the active
-    // sentence visible until reader.js starts or terminates that task.
-    const transient = ['locating', 'ready', 'not-found'].includes(detail?.state);
-    const busy = ['analyzing', 'checking-cache', 'synthesizing', 'cached', 'starting', 'playing', 'paused'];
-    if (transient && tapState?.taskId && busy.includes(tapState.state)) return;
-    if (detail?.taskId && tapState?.taskId && detail.taskId !== tapState.taskId && ['stopped', 'cancelled', 'finished', 'failed'].includes(detail.state)) return;
-    clearTimeout(tapCleanup);
-    tapState = detail ?? null;
-    const labels = {
-        locating: '正在定位这句话…',
-        analyzing: '正在识别这句话…',
-        'checking-cache': '正在检查这句话的缓存…',
-        synthesizing: '正在合成或等待语音服务…',
-        starting: '正在启动这句话的播放…',
-        playing: '正在播放这句话',
-        paused: '这句话已暂停',
-        ready: '这句话已就绪',
-        cached: '正在读取缓存',
-        failed: '这句话暂时无法播放',
-        'not-found': '未能定位这句话',
-        cancelled: '已取消这句话',
-        stopped: '这句话已停止',
-        finished: '这句话播放完毕',
-    };
-    const label = labels[detail?.state] ?? '';
-    const sentence = detail?.sentence?.replace(/\s+/g, ' ').trim();
-    const waiting = ['locating', 'analyzing', 'checking-cache', 'synthesizing', 'starting'].includes(detail?.state);
-    const elapsed = waiting ? Math.floor((detail?.waitMs ?? 0) / 1000) : null;
-    tapStatus.hidden = !label || !fabVisible;
-    tapStatus.className = `stab-fab-tap-status${label ? ` stab-tap-${detail.state}` : ''}`;
-    tapLabel.textContent = label ? `${label}${detail.attempt > 1 ? `（重试 ${detail.attempt - 1}）` : ''}${sentence ? ` · ${sentence.slice(0, 28)}` : ''}${detail?.message ? `：${detail.message}` : ''}` : '';
-    tapElapsed.textContent = elapsed == null ? '' : `已等待 ${elapsed} 秒`;
-    tapElapsed.hidden = elapsed == null;
-    tapStatus.title = [sentence, detail?.message].filter(Boolean).join('\n');
-    const controllable = !!detail?.taskId && ['analyzing', 'checking-cache', 'synthesizing', 'cached', 'starting', 'playing', 'paused'].includes(detail.state);
-    tapPause.hidden = !controllable;
-    tapStop.hidden = !controllable;
-    const canRestart = ['playing', 'paused', 'finished', 'stopped', 'failed'].includes(detail?.state);
-    tapReplay.hidden = !canRestart || detail?.mesId == null;
-    tapRegenerate.hidden = tapReplay.hidden;
-    tapPause.textContent = detail?.state === 'paused' ? '继续' : '暂停';
-    tapPause.setAttribute('aria-label', detail?.state === 'paused' ? '继续这句话' : '暂停这句话');
-    tapStop.textContent = ['playing', 'paused'].includes(detail?.state) ? '停止' : '取消';
-    tapStop.setAttribute('aria-label', `${tapStop.textContent}这句话`);
-    tapStatus.style.display = tapStatus.hidden ? 'none' : 'flex';
-    fabStatus.hidden = true;
-    fabStatus.textContent = '';
-    if (label) {
-        placeFab();
-        clearTimeout(tapCleanup);
-        if (!controllable && ['finished', 'stopped', 'failed', 'cancelled'].includes(detail.state)) tapCleanup = setTimeout(() => setFabTapStatus(null), 30000);
-        else if (!controllable) tapCleanup = setTimeout(() => setFabTapStatus(null), 4500);
-    }
+    if (['locating', 'ready', 'not-found'].includes(detail?.state)) return;
+    if (detail?.taskId && tapState?.taskId && detail.taskId !== tapState.taskId
+        && ['finished', 'stopped', 'cancelled', 'failed'].includes(detail.state)) return;
+    clearTimeout(feedbackTimer);
+    const failed = detail?.state === 'failed';
+    tapState = detail && (ACTIVE.has(detail.state) || failed) ? detail : null;
+    const labels = { analyzing: '准备中', 'checking-cache': '准备中', cached: '准备中', synthesizing: '合成中', starting: '准备播放', playing: '播放中', paused: '已暂停', failed: '播放失败' };
+    tapLabel.textContent = failed ? detail.message || '播放失败，请再点原文' : tapState ? labels[tapState.state] : '';
+    tapStatus.title = failed ? detail.message ?? '语音播放失败' : '';
+    tapPause.hidden = !tapState || !['playing', 'paused'].includes(tapState.state);
+    tapStop.hidden = !tapState || failed;
+    const paused = tapState?.state === 'paused';
+    tapPause.firstElementChild.className = `fa-solid ${paused ? 'fa-play' : 'fa-pause'}`;
+    tapPause.title = paused ? '继续' : '暂停';
+    tapPause.setAttribute('aria-label', paused ? '继续语音' : '暂停语音');
+    if (tapState) fabStatus.textContent = '';
+    paintVisibility();
+    if (failed) feedbackTimer = setTimeout(() => setFabTapStatus(null), 2500);
 }
 
 export function setFabVisible(show) {
     fabVisible = Boolean(show);
-    if (fab) fab.hidden = !fabVisible;
-    if (fabStatus) fabStatus.hidden = !fabVisible || !['analyzing', 'checking-cache', 'cached', 'synthesizing', 'starting', 'playing', 'paused', 'error'].includes(fabState?.state);
-    if (tapStatus) {
-        tapStatus.hidden = !fabVisible || !tapState;
-        tapStatus.style.display = tapStatus.hidden ? 'none' : 'flex';
-    }
+    if (!fabVisible) closePanel();
+    paintVisibility();
 }
 
 export function resetFabPosition() {
-    const s = getSettings().floatButton;
-    s.side = 'right';
-    s.y = 0.62;
+    const settings = getSettings().floatButton;
+    settings.side = 'right';
+    settings.y = 0.62;
     saveSettings();
     placeFab();
 }
 
-/**
- * @param {() => { title: string, el: HTMLElement, onLeave?: () => void }} buildHome
- */
-export function mountFloat(buildHome) {
+export function mountFloat(buildHome, shortcuts = []) {
     homeFactory = buildHome;
+    actions = shortcuts;
     makeFab();
     makePanel();
+    navigation = createOverlayNavigation({ window,
+        onBack: depth => {
+            const count = Math.max(0, depth - 1);
+            while (views.length > count) views.pop()?.onLeave?.();
+            render();
+        },
+        onClose: hideAll,
+    });
     setFabVisible(getSettings().floatButton.show);
     placeFab();
     window.addEventListener('resize', placeFab);

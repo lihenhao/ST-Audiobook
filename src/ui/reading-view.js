@@ -46,8 +46,8 @@ export function buildReadingView() {
     return { title: '朗读偏好', el: h('div', { class: 'stab-view' },
         field('回复旁的耳机', mode, '选择会自动保存；开启新回复自动朗读时，也会沿用这个偏好。'), choice,
         h('small', { class: 'stab-hint' }, '角色声音只决定用什么声音，不会扩大这里的播放范围；点原文听只读所点的句子，不受整条朗读偏好限制。'),
-        toggle('tapToRead', '点原文听', '单击确认后只读所点句子；双击、三连点不触发点读。'),
-        field('点读范围', tapScope, '默认仅引号内台词；旁白、空白和无法定位的位置静默略过。单击约等 450 毫秒，连续点击时让给其他插件。'),
+        toggle('tapToRead', '点原文听', '点引号内任意一句，读完整段台词；双击、三连点不触发点读。'),
+        field('点读范围', tapScope, '点引号内任意位置，读完整段台词，不按句号截断，也不额外请求 AI。单击约等 450 毫秒，连续点击让给其他插件。'),
         toggle('showCachedMarkers', '显示就绪标记', '显示已就绪内容的被动标记；不影响播放或缓存。'),
         toggle('autoplay', '新回复自动朗读', '打开后，之后收到的新回复按以上偏好播放。')) };
 }

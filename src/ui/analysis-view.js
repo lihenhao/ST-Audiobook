@@ -110,7 +110,7 @@ export function buildAnalysisView() {
     });
     paintModels();
     return { title: '副模型', el: h('div', { class: 'stab-view' },
-        h('div', { class: 'stab-side-intro' }, icon('fa-plug'), h('span', null, '只负责识别台词与角色，不替换你聊天用的模型。')),
+        h('div', { class: 'stab-side-intro' }, icon('fa-plug'), h('span', null, '可选：用于整条朗读时区分说话人。手动点读不需要它，也不会因点读额外请求它。')),
         h('details', { class: 'stab-card stab-item' }, h('summary', null, '内置识别规则'),
             h('small', { class: 'stab-hint' }, '区分对白、旁白、角色心声、引用和跳过内容。用上下文、称呼与角色别名判断说话人，不确定时标为未知。规则只发给副模型。')),
         field('识别方式', method), h('label', { class: 'stab-toggle-row' }, '新回复自动识别', auto),

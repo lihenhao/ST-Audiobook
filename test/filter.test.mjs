@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildMask, segmentMessage, hasScopedTagContent } from '../src/text/segment.js';
+import { buildMask, describeEmptyFilter, segmentMessage, hasScopedTagContent } from '../src/text/segment.js';
 import { analysisBus, buildLines, cancelAll, ensureAnalysis, isCurrent, jobFor, previewSegments, segFor, snapshot } from '../src/analysis/engine.js';
 import { initSettings } from '../src/settings.js';
 import { buildFilterView } from '../src/ui/filter-view.js';
 import { readMessage, readingState, stopReading } from '../src/reader.js';
+import { locateReadingResult } from '../src/text/tap-position.js';
+import { PROVIDERS } from '../src/tts/index.js';
 
 const include = { filterMode: 'include', onlyTags: ['content'] };
 const texts = (raw, options = include) => segmentMessage(raw, options).units.map(unit => unit.text);
@@ -549,6 +551,152 @@ test('refresh uses latest reply without saving and empty previews clearly finish
     ui.button('刷新预览').fire('click');
     assertPreview(ui, []);
     assert.equal(saves, savedBefore + 1);
+});
+
+test('closed Content is readable in either mode; empty diagnostics identify the matching exclusion', () => {
+    const raw = '<Content>“First sentence. Second sentence.”</Content>';
+    for (const filterMode of ['include', 'exclude']) {
+        const base = { filterMode, onlyTags: ['content'] };
+        assert.deepEqual(texts(raw, base), ['First sentence. Second sentence.']);
+        for (const [extra, reason] of [
+            [{ skipTags: ['CONTENT'] }, /排除标签 <content>/],
+            [{ skipStart: '<Content>', skipEnd: '</Content>' }, /自定义成对排除标记/],
+            [{ skipPairs: [['<Content>', '</Content>']] }, /酒馆的推理起止标记/],
+        ]) {
+            assert.deepEqual(texts(raw, { ...base, ...extra }), []);
+            const result = describeEmptyFilter(raw, { ...base, ...extra });
+            assert.match(result, reason);
+            assert.doesNotMatch(result, /未找到完整闭合/);
+        }
+        const unclosed = '<status>unclosed' + raw;
+        assert.match(describeEmptyFilter(unclosed, { ...base, skipTags: ['status'] }), /<status>.*未找到结束位置/);
+    }
+    assert.match(describeEmptyFilter('outside <content>unfinished', include), /未找到完整闭合/);
+    assert.match(describeEmptyFilter('<content> </content>', include), /内部没有可朗读文字/);
+    assert.match(describeEmptyFilter('```\n<content>hidden</content>\n```', include), /代码块/);
+});
+
+test('include rejects same-name exclusions and marker pairs through edits and mode changes', t => {
+    setupAnalysis();
+    c.chat = [message('<Content>“Keep this.”</Content>')];
+    const ui = filterViewFixture(t);
+    const tags = ui.input('范围内再剔除的标签');
+    const baseline = structuredClone(settings.reading);
+    tags.value = 'CONTENT';
+    tags.fire('input');
+    assert.match(ui.status.textContent, /同时在读取范围和排除列表/);
+    assert.deepEqual(settings.reading, baseline);
+    assertPreview(ui, ['Keep this.']);
+    tags.value = 'status';
+    tags.fire('input');
+    const start = ui.input('自动剔除开始标记');
+    const end = ui.input('自动剔除结束标记');
+    start.value = '<Content>'; end.value = '</Content>';
+    end.fire('input');
+    assert.match(ui.status.textContent, /成对排除标记与正文标签相同/);
+    assert.deepEqual(settings.reading, baseline);
+
+    for (const extra of [{ skipTags: 'CONTENT' }, { skipStart: '<Content>', skipEnd: '</Content>' }]) {
+        Object.assign(settings.reading, baseline, extra, { filterMode: 'exclude' });
+        const other = filterViewFixture(t);
+        const mode = other.input('正文过滤方式');
+        const before = saves;
+        mode.value = 'include';
+        mode.fire('input'); mode.fire('change');
+        assert.equal(settings.reading.filterMode, 'exclude');
+        assert.match(other.status.textContent, /尚未生效.*排除指定标签/);
+        assert.equal(saves, before);
+        other.button('清除额外排除').fire('click');
+        mode.value = 'include'; mode.fire('change');
+        assert.equal(settings.reading.filterMode, 'include');
+        assertPreview(other, ['Keep this.']);
+    }
+});
+
+test('mode changes save independently of an incomplete exclusion draft and duplicate events do not resave', t => {
+    setupAnalysis();
+    c.chat = [message('outside<content>safe</content>')];
+    const ui = filterViewFixture(t);
+    const start = ui.input('自动剔除开始标记');
+    const mode = ui.input('正文过滤方式');
+    const before = saves;
+    start.value = '[unfinished]'; start.fire('input');
+    assert.match(ui.status.textContent, /尚未生效/);
+    mode.value = 'exclude'; mode.fire('input'); mode.fire('change');
+    assert.equal(settings.reading.filterMode, 'exclude');
+    assert.equal(settings.reading.skipStart, '');
+    assert.equal(start.value, '[unfinished]');
+    assert.match(ui.status.textContent, /已自动保存.*未填完整/);
+    assert.equal(saves, before + 1);
+    assertPreview(ui, ['outsidesafe']);
+    mode.value = 'include'; mode.fire('change');
+    assert.equal(settings.reading.filterMode, 'include');
+    assertPreview(ui, ['safe']);
+});
+
+test('clearing extra exclusions recovers closed Content for both reply reading and tapped speech', async t => {
+    setupAnalysis();
+    Object.assign(settings.analysis, { method: 'rules' });
+    Object.assign(settings.reading, { mode: 'audiobook', skipTags: 'CONTENT, status', skipStart: '<Content>', skipEnd: '</Content>' });
+    const raw = '<Content>“First sentence. Second sentence.”</Content><think>hidden</think>';
+    const original = message(raw);
+    c.chat = [original];
+    const ui = filterViewFixture(t);
+    assert.match(ui.root.textContent, /排除标签 <content>/);
+    assertPreview(ui, []);
+    const originalAudio = globalThis.Audio;
+    globalThis.Audio = class {
+        play() { if (this.onended) setImmediate(() => this.onended?.()); return Promise.resolve(); }
+        pause() {} load() {} removeAttribute() {}
+    };
+    const oldActive = settings.tts.active;
+    const oldVoice = settings.tts.openai.voice;
+    const oldModel = settings.tts.openai.model;
+    const provider = PROVIDERS.openai.mod;
+    const requests = [];
+    settings.tts.active = 'openai';
+    settings.tts.openai.voice = 'filter-recovery-fixture';
+    settings.tts.openai.model = 'filter-recovery-fixture';
+    PROVIDERS.openai.mod = { ...provider, async synthesize(_cfg, _key, request) { requests.push(request.text); return new Blob(['fixture']); } };
+    t.after(() => {
+        stopReading(); PROVIDERS.openai.mod = provider;
+        settings.tts.active = oldActive; settings.tts.openai.voice = oldVoice; settings.tts.openai.model = oldModel;
+        if (originalAudio === undefined) delete globalThis.Audio; else globalThis.Audio = originalAudio;
+    });
+    assert.equal(await readMessage(0), false);
+    assert.deepEqual(requests, []);
+    const scope = settings.reading.onlyTags;
+    const before = saves;
+    ui.button('清除额外排除').fire('click');
+    assert.equal(settings.reading.filterMode, 'include');
+    assert.equal(settings.reading.onlyTags, scope);
+    assert.equal(settings.reading.skipTags, '');
+    assert.equal(settings.reading.skipStart, '');
+    assert.equal(settings.reading.skipEnd, '');
+    assert.equal(saves, before + 1);
+    assertPreview(ui, ['First sentence. Second sentence.']);
+    const snap = snapshot(0);
+    const { hit } = locateReadingResult(raw, snap.opts, segFor(snap).units, {
+        block: '“First sentence. Second sentence.”', at: 20,
+        full: '“First sentence. Second sentence.”', fullAt: 20,
+    });
+    assert.equal(hit?.sentence, 'First sentence. Second sentence.');
+    assert.equal(await readMessage(0), true);
+    assert.equal(await readMessage(0, { tapId: 'filter-recovery', line: hit.line, sentence: hit.sentence,
+        sentenceStart: hit.sentenceStart, sentenceEnd: hit.sentenceEnd, mode: 'audiobook' }), true);
+    assert.deepEqual(requests, ['First sentence. Second sentence.']);
+    assert.equal(c.chat[0], original);
+    assert.equal(c.chat[0].mes, raw);
+    // Extension reset must not disable inherited or built-in exclusions.
+    c.powerUserSettings.reasoning = { prefix: '<Content>', suffix: '</Content>' };
+    ui.button('刷新预览').fire('click');
+    assert.match(ui.root.textContent, /酒馆的推理起止标记/);
+    assertPreview(ui, []);
+    ui.button('清除额外排除').fire('click');
+    assertPreview(ui, []);
+    assert.equal(await readMessage(0), false);
+    assert.deepEqual(c.powerUserSettings.reasoning, { prefix: '<Content>', suffix: '</Content>' });
+    c.powerUserSettings = {};
 });
 
 test('only effective valid changes cancel active analysis and reading; duplicate events leave both running', async t => {

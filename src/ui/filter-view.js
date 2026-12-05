@@ -1,4 +1,4 @@
-import { cancelAll, previewSegments, snapshot } from '../analysis/engine.js';
+import { cancelAll, emptyFilterReason, previewSegments, snapshot } from '../analysis/engine.js';
 import { latestReplyId, stopReading } from '../reader.js';
 import { getSettings, saveSettings } from '../settings.js';
 import { button, field, h } from './dom.js';
@@ -27,9 +27,8 @@ function preview(r) {
         `【预览结束：共 ${units.length} 个片段】`,
     ].join('\n\n');
     return {
-        message: !units.length && r.filterMode === 'include'
-            ? `未找到「${tagNames(r.onlyTags).join('、')}」标签内可读的正文；范围外文字不会发送或朗读。`
-            : `最新回复过滤后有 ${units.length} 个可识别片段。`,
+        message: units.length ? `最新回复过滤后有 ${units.length} 个可识别片段。`
+            : emptyFilterReason(snap, r),
         text,
     };
 }
@@ -65,30 +64,42 @@ export function buildFilterView() {
         excludeHint.textContent = include ? '以下均为可选项，只在已选标签范围内再排除内容。留空即可读取范围内全部正文；思维链、代码、脚本和样式仍会自动剔除。' : '以下均为可选项，用来排除回复中不想朗读的内容。思维链、代码、脚本和样式始终会自动剔除。';
     }
     function invalid(message) {
-        status.textContent = `尚未生效，沿用上次有效设置。${message}`;
+        status.textContent = `尚未生效，沿用上次有效设置（${r.filterMode === 'include' ? '只看指定标签内' : '排除指定标签'}）。${message}`;
         return null;
     }
-    function draft() {
-        const names = tagNames(tags.value);
-        const onlyNames = tagNames(only.value);
-        const activeNames = mode.value === 'include' ? [...names, ...onlyNames] : names;
+    function validate(reading) {
+        const names = tagNames(reading.skipTags);
+        const onlyNames = tagNames(reading.onlyTags);
+        const activeNames = reading.filterMode === 'include' ? [...names, ...onlyNames] : names;
         if (activeNames.some(name => !/^[a-z][\w:-]*$/i.test(name))) {
             return invalid('标签名只填英文名称，例如 summary、content 或 details；中文标记请填成对标记。');
         }
-        if (mode.value === 'include' && !onlyNames.length) {
+        if (reading.filterMode === 'include' && !onlyNames.length) {
             return invalid('请填写要读取的标签名，例如 content。');
         }
-        if (Boolean(start.value.trim()) !== Boolean(end.value.trim())) {
+        if (reading.filterMode === 'include') {
+            const overlap = onlyNames.filter(name => names.includes(name));
+            const open = reading.skipStart.match(/^<([a-z][\w:-]*)>$/i);
+            const close = reading.skipEnd.match(/^<\/([a-z][\w:-]*)>$/i);
+            if (overlap.length) return invalid(`标签 ${overlap.map(name => `<${name}>`).join('、')} 同时在读取范围和排除列表中；请从排除列表移除。`);
+            if (open && close && open[1].toLowerCase() === close[1].toLowerCase() && onlyNames.includes(open[1].toLowerCase())) {
+                return invalid('成对排除标记与正文标签相同，会删掉全部正文；请清除这对排除标记。');
+            }
+        }
+        if (Boolean(reading.skipStart) !== Boolean(reading.skipEnd)) {
             return invalid('请把开始和结束标记都填上，或都留空。');
         }
-        return {
+        return reading;
+    }
+    function draft() {
+        return validate({
             filterMode: mode.value,
-            skipTags: names.join(', '),
-            onlyTags: mode.value === 'include' ? onlyNames.join(', ') : r.onlyTags,
+            skipTags: tagNames(tags.value).join(', '),
+            onlyTags: mode.value === 'include' ? tagNames(only.value).join(', ') : r.onlyTags,
             skipStart: start.value.trim(),
             skipEnd: end.value.trim(),
             thoughts: thoughts.checked,
-        };
+        });
     }
     function showPreview() {
         const result = preview(r);
@@ -96,8 +107,13 @@ export function buildFilterView() {
         previewText.textContent = result.text;
         previewText.hidden = !result.text;
     }
-    function apply(refresh = false) {
-        const reading = draft();
+    function apply(refresh = false, modeOnly = false) {
+        let reading;
+        if (modeOnly) {
+            // A half-typed exclusion must not prevent switching the saved scope.
+            reading = validate({ ...r, filterMode: mode.value,
+                onlyTags: mode.value === 'include' ? tagNames(only.value).join(', ') : r.onlyTags });
+        } else reading = draft();
         if (!reading) {
             if (refresh) showPreview();
             return;
@@ -111,23 +127,39 @@ export function buildFilterView() {
         }
         status.textContent = '已自动保存，当前设置已生效。';
         if (changed || refresh) showPreview();
+        if (modeOnly) {
+            const incomplete = Boolean(start.value.trim()) !== Boolean(end.value.trim());
+            if (incomplete) status.textContent += ' 未填完整的排除标记未保存，仍沿用上次有效排除设置。';
+        }
     }
-    for (const control of [mode, tags, only, start, end, thoughts]) {
+    for (const control of [tags, only, start, end, thoughts]) {
         const update = () => { paintMode(); apply(); };
         control.addEventListener('input', update);
         control.addEventListener('change', update);
     }
+    mode.addEventListener('change', () => { paintMode(); apply(true, true); });
+    mode.addEventListener('input', () => { paintMode(); apply(true, true); });
+    const resetExclusions = () => {
+        tags.value = start.value = end.value = '';
+        mode.value = r.filterMode;
+        only.value = r.onlyTags;
+        thoughts.checked = r.thoughts;
+        paintMode();
+        apply(true);
+    };
     paintMode();
     apply(true);
     return { title: '正文过滤', el: h('div', { class: 'stab-view' },
         status,
         button('刷新预览', { class: 'stab-listen-primary', onclick: () => apply(true) }),
+        previewStatus,
+        button('清除额外排除', { class: 'stab-quiet', onclick: resetExclusions }),
+        h('small', { class: 'stab-hint' }, '保留当前正文范围，只清除本扩展额外排除的标签和成对标记；内置思维链、脚本和酒馆推理标记仍然过滤。'),
         h('p', { class: 'stab-hint' }, '先选一种范围：排除模式适合大多数回复；如果预设把正文包在 <content> 里，可以改成“只看指定标签内”，这样状态栏、时间、摘要等范围外内容不会送给副模型或语音。'),
         field('过滤方式', mode),
         onlyField,
         excludeFields,
         h('label', { class: 'stab-toggle-row' }, h('span', null, '全文朗读角色心声', h('small', null, '只指故事里的内心独白，不是模型思维链')), thoughts),
-        previewStatus,
         previewText,
     ) };
 }

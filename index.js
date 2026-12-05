@@ -19,7 +19,7 @@ import { installTapReading } from './src/ui/tap-reading.js';
 import { sideLabel, sideReady } from './src/analysis/side-model.js';
 import { ctx, toast } from './src/util.js';
 
-const VERSION = '0.4.2';
+const VERSION = '0.4.3';
 
 function openView(factory) {
     const view = factory();
@@ -125,7 +125,19 @@ async function init() {
     initSettings();
     migrateVoices();
     await loadKeys();
-    mountFloat(buildHome);
+    mountFloat(buildHome, [
+        { label: '播放控制', icon: 'fa-play', view: () => {
+            const controls = playbackControls();
+            const hint = h('small', { class: 'stab-hint' }, '点回复旁的耳机按顺序朗读，或点引号内台词单独听。');
+            return { title: '播放控制', el: h('div', { class: 'stab-view' }, hint, controls.el), onLeave: controls.onLeave };
+        } },
+        { label: '朗读偏好', icon: 'fa-sliders', view: buildReadingView },
+        { label: '语音设置', icon: 'fa-wave-square', view: buildTtsView },
+        { label: '角色声音', icon: 'fa-users', view: buildCastView },
+        { label: '正文过滤', icon: 'fa-filter', view: buildFilterView },
+        { label: '副模型（可选）', icon: 'fa-plug', view: buildAnalysisView },
+        { label: '检查输入框英语', icon: 'fa-spell-check', run: () => void openGrammarReview() },
+    ]);
     void pruneStore();
     mountSettingsDrawer();
     const { eventSource, eventTypes } = ctx();

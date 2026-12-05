@@ -60,7 +60,7 @@ export function hasScopedTagContent(text, names = []) {
     return filterText(String(text ?? ''), { filterMode: 'include', onlyTags: names }).scopes.length > 0;
 }
 
-function skipBlocks(text, mask, options) {
+function skipBlocks(text, mask, options, removed) {
     const names = new Set([...REASONING_TAGS, 'script', 'style', ...(options.skipTags ?? [])].map(t => t.toLowerCase()));
     const starts = new Map();
     for (const match of text.matchAll(TAG)) {
@@ -70,10 +70,18 @@ function skipBlocks(text, mask, options) {
         const stack = starts.get(name) ?? [];
         starts.set(name, stack);
         if (closing) {
-            if (stack.length) markRange(mask, stack.pop(), match.index + match[0].length);
+            if (stack.length) {
+                const start = stack.pop();
+                const end = match.index + match[0].length;
+                markRange(mask, start, end);
+                removed?.push({ kind: 'tag', name, start, end });
+            }
         } else if (!/\/\s*>$/.test(match[0])) stack.push(match.index);
     }
-    for (const stack of starts.values()) for (const start of stack) markRange(mask, start, text.length);
+    for (const [name, stack] of starts) for (const start of stack) {
+        markRange(mask, start, text.length);
+        removed?.push({ kind: 'tag', name, start, end: text.length, unclosed: true });
+    }
     for (const [start, end] of [[options.skipStart, options.skipEnd], ...(options.skipPairs ?? [])]) {
         if (!start || !end) continue;
         for (let at = text.indexOf(start); at >= 0;) {
@@ -88,17 +96,22 @@ function skipBlocks(text, mask, options) {
                 else { cursor = close + end.length; depth--; }
             }
             markRange(mask, at, cursor);
+            removed?.push({ kind: start === options.skipStart && end === options.skipEnd ? 'marker' : 'reasoning',
+                start: at, end: cursor, unclosed: depth > 0 });
             at = text.indexOf(start, cursor);
         }
     }
 }
 
-function filterText(text, options) {
+function filterText(text, options, removed) {
     const mask = new Uint8Array(text.length);
     for (const re of BLOCKS) {
-        for (const m of text.matchAll(re)) markRange(mask, m.index, m.index + m[0].length);
+        for (const m of text.matchAll(re)) {
+            markRange(mask, m.index, m.index + m[0].length);
+            removed?.push({ kind: 'block', start: m.index, end: m.index + m[0].length });
+        }
     }
-    skipBlocks(text, mask, options);
+    skipBlocks(text, mask, options, removed);
 
     const only = (options.onlyTags ?? []).filter(Boolean);
     const include = options.filterMode === 'include' || (options.filterMode == null && only.length);
@@ -360,4 +373,30 @@ export function segmentMessage(raw, options = {}) {
     }
 
     return { units, paragraphs };
+}
+
+/** Explain an empty segmentation using the rules that actually matched; never relax filtering. */
+export function describeEmptyFilter(raw, options = {}) {
+    const text = String(raw ?? '');
+    if (!text.trim()) return '原文为空。';
+    const removed = [];
+    filterText(text, options, removed);
+    const include = options.filterMode === 'include' || (options.filterMode == null && options.onlyTags?.length);
+    const targets = include ? scopedIntervals(text, options.onlyTags ?? []) : [[0, text.length]];
+    if (include && !targets.length) {
+        const names = (options.onlyTags ?? []).map(name => `<${name}>`).join('、');
+        return `未找到完整闭合的目标标签${names ? ` ${names}` : ''}；请核对“只看这些标签”。不会改读范围外内容。`;
+    }
+    const matches = removed.filter(rule => targets.some(([start, end]) => rule.start < end && rule.end > start));
+    if (matches.length) {
+        const descriptions = [...new Set(matches.map(rule => {
+            const label = rule.kind === 'tag' ? `排除标签 <${rule.name}>`
+                : rule.kind === 'marker' ? '自定义成对排除标记'
+                : rule.kind === 'reasoning' ? '酒馆的推理起止标记' : '代码块、注释、脚本或样式规则';
+            return label + (rule.unclosed ? '（未找到结束位置，从起点排除到回复末尾）' : '');
+        }))];
+        return `可读正文已被以下规则排除：${descriptions.join('；')}。切换过滤方式不会清除这些排除规则。`;
+    }
+    return include ? '目标标签完整闭合，但内部没有可朗读文字（可能只有空白、标签或符号）。'
+        : '原文没有可朗读文字（可能只有空白、标签或符号）。';
 }

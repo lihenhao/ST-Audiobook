@@ -143,7 +143,9 @@ function requestsFor(snap, lines, source, dom, settings, cast) {
             if (replyParts.map(part => projectReadingText(part).text).join('') === key) append(replyParts, 0);
             // Taps use trimmed sentences, unlike full-reply requests. Keep the configured
             // line/speaker/translation filters conservative even though a tap can override mode.
-            if (settings.reading.tapToRead) {
+            // Quote taps read the whole unit, just like reply playback. A cached
+            // sentence must never imply that the rest of a quote is available.
+            if (settings.reading.tapToRead && line.unit.kind !== 'quote') {
                 let cursor = 0;
                 for (const sentence of sentencesOf(unit.text)) {
                     const from = unit.text.indexOf(sentence, cursor);
@@ -181,13 +183,17 @@ async function messageRanges(mes, chat, valid) {
     const checks = new Map();
     const mapped = new Set();
     for (const request of requests) {
-        if (!current()) return null;
         const key = JSON.stringify([request.provider, request.voice, request.text]);
         if (!checks.has(key)) checks.set(key, hasCachedAudio(request.provider, request.text, { voice: request.voice }));
-        const cached = await checks.get(key);
-        if (!current()) return null;
+        request.key = key;
+    }
+    // These are passive, exact cache reads. Validate once after the batch rather
+    // than rebuilding a message fingerprint before and after every chunk await.
+    const hits = new Map(await Promise.all([...checks].map(async ([key, pending]) => [key, await pending])));
+    if (!current()) return null;
+    for (const request of requests) {
         const span = `${request.start}:${request.end}`;
-        if (!cached || mapped.has(span)) continue;
+        if (!hits.get(request.key) || mapped.has(span)) continue;
         const range = rangeFor(body.ownerDocument, dom, request.start, request.end);
         if (range) { ranges.push(range); mapped.add(span); }
     }
@@ -205,14 +211,14 @@ export function mountCacheMarkers(chat) {
     let generation = 0;
     let disposed = false;
     let config = signature();
-    let painted = [];
     let lastViewport = null;
+    let messages = null;
+    const viewportMessages = () => (messages ??= [...chat.querySelectorAll('.mes')]).filter(mes => visible(mes, chat));
     const badges = new Set();
     const clear = () => {
         highlights?.delete(HIGHLIGHT);
         for (const badge of badges) badge.remove();
         badges.clear();
-        painted = [];
     };
     const schedule = () => {
         if (disposed) return;
@@ -228,20 +234,22 @@ export function mountCacheMarkers(chat) {
         if (next !== config) { config = next; schedule(); }
     };
     const render = async () => {
+        checkSettings();
+        clearTimeout(timer);
         timer = null;
         const ticket = generation;
-        const stamp = signature();
-        const valid = () => !disposed && ticket === generation && getSettings().reading.showCachedMarkers && stamp === signature();
+        const valid = () => !disposed && ticket === generation && getSettings().reading.showCachedMarkers;
         try {
             if (!valid()) return;
             const results = [];
-            const viewport = [...chat.querySelectorAll('.mes')].filter(mes => visible(mes, chat));
+            const viewport = viewportMessages();
             lastViewport = viewport.map(mes => ({ mes, snap: snapshot(Number(mes.getAttribute('mesid'))) }));
             for (const mes of viewport) {
                 if (!valid()) return;
                 const result = await messageRanges(mes, chat, valid);
                 if (result) results.push(result);
             }
+            checkSettings(); // Catch silent edits made while cache reads were pending.
             if (!valid() || results.some(result => !result.current())) return;
             const ranges = results.flatMap(result => result.ranges);
             if (native) {
@@ -257,7 +265,6 @@ export function mountCacheMarkers(chat) {
                     badges.add(badge);
                 }
             }
-            painted = results;
         } catch {
             // Passive decoration must not break chat rendering or leak rejected promises.
             if (ticket === generation) clear();
@@ -267,38 +274,59 @@ export function mountCacheMarkers(chat) {
     };
     const own = node => node?.nodeType === 1 && node.classList.contains(BADGE);
     const observer = new view.MutationObserver(records => {
-        checkSettings();
+        // Inspect the whole batch before .some short-circuits: a style mutation
+        // and insertion delivered together must still refresh message membership.
+        if (records.some(record => record.type === 'attributes' && record.attributeName === 'class'
+            || record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node => !own(node)))) messages = null;
         if (records.some(record => {
             const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
             if (target?.closest(`.${BADGE}`)) return false;
-            if (!chat.contains(target)) return target?.contains(chat);
-            if (record.type === 'attributes') return target === chat || target.matches('.mes') || !!target.closest('.mes_text');
+            if (record.type === 'attributes') return true;
             if (record.type === 'characterData') return !!target.closest('.mes_text');
             return [...record.addedNodes, ...record.removedNodes].some(node => !own(node));
         })) schedule();
     });
-    observer.observe(doc.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['mesid', 'is_user', 'is_system', 'hidden', 'aria-hidden', 'class', 'style', 'open'] });
+    observer.observe(chat, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['mesid', 'is_user', 'is_system', 'hidden', 'aria-hidden', 'class', 'style', 'open'] });
+    // Observe only the ancestor nodes themselves. A floating UI sibling's per-frame
+    // style writes must not enter this observer or trigger settings serialization.
+    const ancestors = new view.MutationObserver(records => {
+        if (records.some(record => record.type === 'attributes'
+            || [...record.addedNodes, ...record.removedNodes].some(node => node === chat || node.contains?.(chat)))) schedule();
+    });
+    for (let at = chat.parentElement; at; at = at.parentElement) {
+        ancestors.observe(at, { attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'class', 'style', 'open'], childList: true });
+    }
     // Bubble after the checkbox's own handler. Native-event microtasks can run
     // between capture and target listeners, so a capture-only check is too early.
     const onSettingEvent = () => queueMicrotask(checkSettings);
+    const onScroll = event => {
+        const target = event.target;
+        if (target === doc || target === chat || chat.contains(target) || target?.contains?.(chat)) schedule();
+    };
     doc.addEventListener('change', onSettingEvent);
     doc.addEventListener('input', onSettingEvent);
-    doc.addEventListener('scroll', schedule, true);
+    doc.addEventListener('scroll', onScroll, true);
     view.addEventListener('resize', schedule, { passive: true });
     const off = [cacheBus.on('ready', schedule), cacheBus.on('miss', schedule), cacheBus.on('invalidate', schedule),
         analysisBus.on('done', schedule), analysisBus.on('override', schedule)];
-    // Covers programmatic settings/swipe changes that produce no DOM or host event.
-    // Stable ticks do not inspect IndexedDB or request audio.
+    // Silent settings/swipes need a bounded fallback even with no DOM/host event.
+    // Only the last visible messages get snapshots, once a second. Broader layout
+    // discovery is limited to once every four ticks and paused during FAB dragging.
+    let layoutTicks = 0;
     const poll = setInterval(() => {
-        checkSettings();
+        checkSettings(); // Keep running while markers/chat/settings UI are hidden.
         if (!getSettings().reading.showCachedMarkers || timer || !lastViewport) return;
-        const viewport = [...chat.querySelectorAll('.mes')].filter(mes => visible(mes, chat));
-        if (viewport.length !== lastViewport.length || viewport.some((mes, i) => {
-            const prior = lastViewport[i];
-            const now = snapshot(Number(mes.getAttribute('mesid')));
-            return prior.mes !== mes || prior.snap?.fp !== now?.fp || prior.snap?.message !== now?.message;
-        }) || painted.some(result => !result.current())) schedule();
-    }, 250);
+        if (lastViewport.some(({ mes, snap }) => !visible(mes, chat) || (snap ? !isCurrent(snap) : !!snapshot(Number(mes.getAttribute('mesid')))))) {
+            schedule();
+            return;
+        }
+        if (++layoutTicks < 4) return;
+        layoutTicks = 0;
+        const anchor = doc.querySelector('.stab-float-anchor');
+        if (anchor?.getAttribute('data-dragging') === 'true') return;
+        const viewport = viewportMessages();
+        if (viewport.length !== lastViewport.length || viewport.some((mes, i) => mes !== lastViewport[i].mes)) schedule();
+    }, 1000);
     const dispose = () => {
         if (disposed) return;
         disposed = true;
@@ -306,9 +334,10 @@ export function mountCacheMarkers(chat) {
         clearTimeout(timer);
         clearInterval(poll);
         observer.disconnect();
+        ancestors.disconnect();
         doc.removeEventListener('change', onSettingEvent);
         doc.removeEventListener('input', onSettingEvent);
-        doc.removeEventListener('scroll', schedule, true);
+        doc.removeEventListener('scroll', onScroll, true);
         view.removeEventListener('resize', schedule);
         off.forEach(unsubscribe => unsubscribe());
         clear();

@@ -3,7 +3,8 @@ import test from 'node:test';
 import { readerBus, readMessage, readingState, isReading, stopReading, togglePause, clearRecentPlayback, recentPlayback } from '../src/reader.js';
 import { initSettings } from '../src/settings.js';
 import { PROVIDERS } from '../src/tts/index.js';
-import { mountFloat, setFabStatus, setFabTapStatus, setFabVisible } from '../src/ui/float.js';
+import { getCast, setRoleChoice } from '../src/cast.js';
+import { setOverride, snapshot } from '../src/analysis/engine.js';
 
 const stores = new Map();
 const context = {
@@ -213,24 +214,43 @@ test('pause while play is unresolved remains paused when the start callback arri
     await task;
 });
 
-test('cancel during analysis reuses the pending task and never synthesizes after completion', async t => {
+test('tap playback reads stored rules without invoking analysis or side-model labeling', async t => {
     const f = fixture(t);
     settings.analysis.method = 'ai';
-    const response = Promise.withResolvers();
-    let entered = false;
-    analyze = () => { entered = true; return response.promise; };
+    let calls = 0;
+    analyze = () => { calls++; throw new Error('tap must not analyze'); };
     const options = tap();
     const task = readMessage(0, options);
-    await until(() => entered);
-    assert.equal(readMessage(0, { ...options, tapId: 'again' }), task);
-    togglePause();
-    assert.equal(readingState().state, 'paused');
+    await until(() => playback.length === 1);
+    assert.equal(calls, 0);
+    assert.equal(f.requests.length, 1);
+    playback[0].start.resolve();
+    await until(() => readingState().state === 'playing');
     readerBus.emit('control', { taskId: options.tapId, action: 'stop' });
-    response.resolve({ content: '1|N|-|-' });
     await task;
-    assert.equal(f.requests.length, 0);
-    assert.equal(f.taps.at(-1).state, 'cancelled');
-    assert.equal(readingState().state, 'idle');
+    assert.equal(calls, 0);
+    assert.equal(f.taps.at(-1).state, 'stopped');
+});
+
+test('tap keeps stored manual speaker and voice binding without requesting analysis', async t => {
+    const f = fixture(t);
+    context.chat[0].mes = '“First sentence. Second sentence.”';
+    settings.analysis.method = 'ai';
+    let calls = 0;
+    analyze = () => { calls++; throw new Error('unexpected analysis'); };
+    const cast = getCast();
+    const saved = { id: 'manual-fixture', provider: 'openai', voice: `manual-${sequence}`, alias: 'Manual' };
+    settings.voices.push(saved);
+    setRoleChoice(cast, { kind: 'char', name: 'Hero' }, saved.id);
+    t.after(() => { delete cast.chars.find(char => char.name === 'Hero').voice; settings.voices = settings.voices.filter(voice => voice !== saved); });
+    await setOverride(snapshot(0), 1, ['D', 'Hero', null]);
+    const task = readMessage(0, tap('First sentence. Second sentence.'));
+    await until(() => playback.length === 1);
+    assert.equal(calls, 0);
+    assert.equal(f.requests[0].voice, saved.voice);
+    assert.equal(f.requests[0].text, 'First sentence. Second sentence.');
+    stopReading();
+    await task;
 });
 
 test('blocked playback fails without announcing playing, and explicit retry increments attempt', async t => {
@@ -338,85 +358,4 @@ test('numeric line diagnosis targets the requested line and fails instead of rep
     assert.match(f.taps.at(-1).message, /这句可能已被正文过滤/);
     assert.equal(f.taps.at(-1).state, 'failed');
     assert.equal(f.requests.length, 0);
-});
-
-class FixtureNode {
-    constructor(tagName, text = '') {
-        this.tagName = tagName; this._text = text; this.children = []; this.style = {}; this.dataset = {};
-        this.attributes = {}; this.listeners = new Map(); this.hidden = false; this.className = '';
-        this.classList = {
-            add: (...names) => { this.className = [...new Set([...this.className.split(' ').filter(Boolean), ...names])].join(' '); },
-            remove: (...names) => { this.className = this.className.split(' ').filter(name => !names.includes(name)).join(' '); },
-            toggle: (name, enabled) => enabled ? this.classList.add(name) : this.classList.remove(name),
-        };
-    }
-    append(node) { node.parent = this; this.children.push(node); }
-    setAttribute(name, value) { this.attributes[name] = String(value); if (name === 'hidden') this.hidden = true; }
-    getAttribute(name) { return this.attributes[name]; }
-    addEventListener(name, fn) { this.listeners.set(name, fn); }
-    set textContent(value) { this._text = String(value); this.children = []; }
-    get textContent() { return this._text + this.children.map(node => node.textContent).join(''); }
-    get firstElementChild() { return this.children[0]; }
-}
-
-test('floating sentence status persists across scroll, shows wait and controls, and cleans terminal output', async t => {
-    const f = fixture(t);
-    const body = new FixtureNode('body');
-    const events = new Map();
-    const globals = ['Node', 'document', 'window'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
-    globalThis.Node = FixtureNode;
-    globalThis.document = { body, createElement: tag => new FixtureNode(tag), createTextNode: text => new FixtureNode('', text), getElementById: () => null };
-    globalThis.window = { innerHeight: 900, innerWidth: 500, addEventListener: (name, fn) => events.set(name, fn) };
-    t.after(() => globals.forEach(([name, descriptor]) => {
-        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-        else delete globalThis[name];
-    }));
-    const timeouts = [];
-    t.mock.method(globalThis, 'setTimeout', fn => { const timer = { fn }; timeouts.push(timer); return timer; });
-    t.mock.method(globalThis, 'clearTimeout', timer => { if (timer) timer.cleared = true; });
-    mountFloat(() => ({ title: 'Home', el: new FixtureNode('div') }));
-    const off = [readerBus.on('state', value => { setFabStatus(value); if (value.tapId) setFabTapStatus(value); }), readerBus.on('tap', setFabTapStatus)];
-    t.after(() => off.forEach(fn => fn()));
-    const pending = Promise.withResolvers();
-    f.synthesize(() => pending.promise);
-    const options = tap();
-    const task = readMessage(0, options);
-    await until(() => f.requests.length === 1);
-    const status = body.children.find(node => node.className.includes('stab-fab-tap-status'));
-    const [label, elapsed, pause, stop, replay, regenerate] = status.children;
-    assert.equal(status.hidden, false);
-    assert.match(label.textContent, /First sentence/);
-    assert.equal(status.style.pointerEvents, 'auto');
-    assert.equal(status.style.display, 'flex');
-    assert.equal(events.has('scroll'), false);
-    f.advance(12000);
-    assert.equal(elapsed.textContent, '已等待 12 秒');
-    setFabTapStatus({ tapId: 'missed', state: 'not-found' });
-    assert.match(label.textContent, /First sentence/);
-    pause.listeners.get('click')();
-    assert.match(label.textContent, /暂停/);
-    assert.equal(pause.textContent, '继续');
-    setFabVisible(false);
-    assert.equal(status.style.display, 'none');
-    setFabVisible(true);
-    assert.equal(status.hidden, false);
-    assert.equal(status.style.display, 'flex');
-    stop.listeners.get('click')();
-    assert.match(label.textContent, /取消/);
-    assert.equal(stop.hidden, true);
-    assert.equal(pause.hidden, true);
-    pending.resolve(new Blob(['obsolete']));
-    await task;
-    timeouts.filter(timer => !timer.cleared).forEach(timer => timer.fn());
-    assert.equal(status.hidden, true);
-    assert.equal(status.style.display, 'none');
-    assert.equal(label.textContent, '');
-    assert.equal(elapsed.textContent, '');
-    setFabTapStatus({ taskId: 'playing-task', state: 'playing', mesId: 0, sentence: 'First sentence.' });
-    assert.equal(replay.hidden, false);
-    assert.equal(regenerate.hidden, false);
-    assert.equal(elapsed.hidden, true);
-    setFabStatus({ state: 'synthesizing', mesId: 0 });
-    assert.equal(status.hidden, true);
-    assert.equal(body.children.find(node => node.className.includes('stab-fab-status')).hidden, false);
 });

@@ -3,7 +3,7 @@
 // swiped has a different fingerprint, so an old result can never be applied to it.
 import { currentScope, findChar, getCast, isUserName, learnNames, UNKNOWN } from '../cast.js';
 import { getSettings } from '../settings.js';
-import { segmentMessage, SEGMENTER_VERSION } from '../text/segment.js';
+import { describeEmptyFilter, segmentMessage, SEGMENTER_VERSION } from '../text/segment.js';
 import { ctx, emitter, hashText, splitList, toast } from '../util.js';
 import { buildLabelMessages, parseLabels, PROTOCOL_VERSION } from './protocol.js';
 import { complete, describeSideError, sideLabel, sideReady, sideSettings, useAi } from './side-model.js';
@@ -49,6 +49,10 @@ export function segmentOptions(reading = getSettings().reading) {
 
 export function previewSegments(snap, reading) {
     return segFor(reading === undefined ? snap : { ...snap, opts: segmentOptions(reading) });
+}
+
+export function emptyFilterReason(snap, reading) {
+    return describeEmptyFilter(snap.text, reading === undefined ? snap.opts : segmentOptions(reading));
 }
 
 /**

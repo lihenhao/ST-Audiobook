@@ -64,7 +64,7 @@ async function fixture(t, raw = 'Narration. “Hello there.”', opts = {}) {
     const dispose = installTapReading(chat);
     t.after(dispose);
     const fire = (type, options = {}) => {
-        const event = { target, button: 0, clientX: raw.indexOf('Hello'), clientY: 10, timeStamp: 1000, detail: 1,
+        const event = { target, button: 0, clientX: raw.indexOf('Hello') >= 0 ? raw.indexOf('Hello') : raw.indexOf('First'), clientY: 10, timeStamp: 1000, detail: 1,
             preventDefault() { throw new Error('must not consume the click'); },
             stopPropagation() { throw new Error('must not stop propagation'); },
             stopImmediatePropagation() { throw new Error('must not stop other listeners'); }, ...options };
@@ -80,16 +80,33 @@ async function fixture(t, raw = 'Narration. “Hello there.”', opts = {}) {
     };
 }
 
-test('single quoted sentence confirms after 450ms, preserving mobile unlock before timer', async t => {
-    const f = await fixture(t);
-    f.tap();
+test('quoted sentence confirms after 450ms as the full quote unit, preserving mobile unlock before timer', async t => {
+    const raw = 'Narration. “First? Second. Last!” (译文。) Tail.';
+    const f = await fixture(t, raw);
+    f.tap({ clientX: raw.indexOf('Second') });
     assert.equal(f.unlocks, 1);
     assert.equal(f.calls.length, 0);
     assert.deepEqual(f.statuses, []);
     f.flush();
     assert.equal(f.calls.length, 1);
-    assert.equal(f.calls[0][1].sentence, 'Hello there.');
+    assert.equal(f.calls[0][1].sentence, 'First? Second. Last!');
+    assert.equal(f.calls[0][1].sentenceStart, raw.indexOf('“'));
+    assert.equal(f.calls[0][1].sentenceEnd, raw.indexOf('”') + 1);
+    assert.equal(f.calls[0][1].unitStart, raw.indexOf('“'));
+    assert.equal(f.calls[0][1].unitEnd, raw.indexOf('”') + 1);
     assert.equal(f.statuses.length, 1);
+});
+
+test('nested quoted text reads one complete quote unit with its punctuation and excludes attached translation', () => {
+    const raw = '“First? ‘Nested! Still nested.’ Second?” (附加译文。)';
+    const units = segmentMessage(raw).units;
+    for (const word of ['First', 'Nested', 'Still', 'Second']) {
+        const at = raw.indexOf(word);
+        const { hit } = locateReadingResult(raw, {}, units, { block: raw, at, full: raw, fullAt: at });
+        assert.ok(hit, `${word} should locate inside the quote`);
+        assert.equal(hit.sentence, 'First? ‘Nested! Still nested.’ Second?');
+        assert.equal(raw.slice(hit.sentenceStart, hit.sentenceEnd), '“First? ‘Nested! Still nested.’ Second?”');
+    }
 });
 
 test('triple click is delivered to another listener without audio requests or status overlays', async t => {

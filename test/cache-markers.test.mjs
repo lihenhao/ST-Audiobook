@@ -66,8 +66,8 @@ class Document extends EventTarget {
             NodeFilter: { SHOW_TEXT: 4 },
             getComputedStyle: el => el.computed,
             MutationObserver: class {
-                constructor(fn) { this.fn = fn; doc.observers.push(this); }
-                observe(target, options) { this.target = target; this.options = options; }
+                constructor(fn) { this.fn = fn; this.targets = []; doc.observers.push(this); }
+                observe(target, options) { this.targets.push({ target, options }); }
                 disconnect() { this.disconnected = true; }
             },
         });
@@ -88,9 +88,18 @@ class Document extends EventTarget {
             setEnd(node, offset) { assert.ok(offset >= 0 && offset <= node.data.length); this.endContainer = node; this.endOffset = offset; },
         };
     }
+    querySelector(selector) { return this.documentElement.querySelector(selector); }
     mutate(target, extra = {}) {
         const record = { target, type: 'childList', addedNodes: [], removedNodes: [], ...extra };
-        this.observers.filter(observer => !observer.disconnected).forEach(observer => observer.fn([record]));
+        for (const observer of this.observers) {
+            if (observer.disconnected) continue;
+            const matches = observer.targets.some(({ target: root, options }) => {
+                if (target !== root && !(options.subtree && root.contains(target))) return false;
+                if (!options[record.type]) return false;
+                return record.type !== 'attributes' || !options.attributeFilter || options.attributeFilter.includes(record.attributeName);
+            });
+            if (matches) observer.fn([record]);
+        }
     }
 }
 
@@ -150,7 +159,7 @@ async function fixture(t, { native = true, raw = 'First sentence. Second sentenc
     const timers = new Set(), intervals = new Set(), disposers = [];
     t.mock.method(globalThis, 'setTimeout', fn => { const timer = { fn }; timers.add(timer); return timer; });
     t.mock.method(globalThis, 'clearTimeout', timer => timers.delete(timer));
-    t.mock.method(globalThis, 'setInterval', fn => { const timer = { fn }; intervals.add(timer); return timer; });
+    t.mock.method(globalThis, 'setInterval', (fn, delay) => { const timer = { fn, delay }; intervals.add(timer); return timer; });
     t.mock.method(globalThis, 'clearInterval', timer => intervals.delete(timer));
     t.mock.method(globalThis, 'fetch', () => { throw new Error('Markers must not request network'); });
     const originals = Object.fromEntries(Object.entries(PROVIDERS).map(([id, provider]) => [id, provider.mod]));
@@ -356,7 +365,7 @@ test('toggle events clear immediately after settings handler and invalidate read
     await clearAudioCache(); // Force the next check through the gated disk read, not memory.
     f.seed('Cached.');
     f.settings.reading.showCachedMarkers = true;
-    f.doc.mutate(f.doc.documentElement);
+    f.poll(); // Programmatic settings changes are independent of unrelated DOM.
     const gate = Promise.withResolvers(), entered = Promise.withResolvers();
     readHook = (name) => { if (name === 'audio') { entered.resolve(); return gate.promise; } };
     const running = f.run();
@@ -458,10 +467,128 @@ test('pending results cannot paint after unmount, silent settings changes, or di
     assert.equal(f.ranges().length, 0);
 });
 
-test('status bubbles honor hidden and synthesizing animation is declared once', async () => {
+test('floating style storms do not serialize settings, snapshot messages or scan chat; dragging pauses layout fallback', async t => {
+    const f = await fixture(t, { raw: 'Cached.' });
+    const anchor = f.doc.documentElement.appendChild(new Element(f.doc, 'div', { class: 'stab-float-anchor', 'data-dragging': 'true' }));
+    for (let i = 1; i <= 300; i++) {
+        context.chat.push({ name: 'Hero', mes: `Offscreen ${i}.`, swipe_id: 0 });
+        const mes = f.chat.appendChild(new Element(f.doc, 'div', { class: 'mes', mesid: String(i) }));
+        Object.assign(mes.rect, { top: 1000, bottom: 1100 });
+        mes.appendChild(new Element(f.doc, 'div', { class: 'mes_text' })).textContent = `Offscreen ${i}.`;
+    }
+    f.seed('Cached.');
+    f.mount();
+    await f.run();
+    const stringify = t.mock.method(JSON, 'stringify');
+    const query = t.mock.method(f.chat, 'querySelectorAll');
+    const offscreen = f.chat.childNodes[300];
+    const geometry = t.mock.method(offscreen, 'getBoundingClientRect');
+    const message = t.mock.method(context, 'getCurrentChatId'); // Called by every snapshot.
+    const diskReads = reads.length;
+    for (let i = 0; i < 1000; i++) {
+        anchor.setAttribute('style', `transform: translate(${i}px, 0)`);
+        f.doc.mutate(anchor, { type: 'attributes', attributeName: 'style' });
+    }
+    assert.equal(stringify.mock.callCount(), 0, 'unrelated style mutations never enter checkSettings');
+    assert.equal(message.mock.callCount(), 0, 'unrelated mutations take no snapshots');
+    assert.equal(query.mock.callCount(), 0);
+    assert.equal(f.timers.size, 0);
+    assert.equal([...f.intervals][0].delay, 1000, 'no 250ms full-chat poll');
+    for (let i = 0; i < 8; i++) f.poll();
+    assert.equal(query.mock.calls.filter(call => call.arguments[0] === '.mes').length, 0, 'poll reuses known messages');
+    assert.equal(geometry.mock.callCount(), 0, 'dragging skips offscreen layout discovery');
+    assert.equal(message.mock.callCount(), 8, 'one snapshot per known visible message per tick');
+    assert.equal(reads.length, diskReads, 'stable polling does not access storage');
+    anchor.setAttribute('data-dragging', 'false');
+    for (let i = 0; i < 4; i++) f.poll();
+    assert.equal(geometry.mock.callCount(), 1, 'layout fallback resumes once per four ticks');
+    assert.equal(f.ranges().length, 1);
+});
+
+test('hidden settings still invalidate while dragging, including while markers are disabled', async t => {
+    const f = await fixture(t, { raw: 'Cached.' });
+    const panel = f.doc.documentElement.appendChild(new Element(f.doc, 'div'));
+    panel.hidden = true;
+    f.doc.documentElement.appendChild(new Element(f.doc, 'div', { class: 'stab-float-anchor', 'data-dragging': 'true' }));
+    f.seed('Cached.');
+    f.mount();
+    await f.run();
+    f.settings.tts.openai.speed = 1.7;
+    f.poll();
+    assert.equal(f.ranges().length, 0);
+    await f.run();
+    assert.equal(f.ranges().length, 0, 'old exact cache identity cannot serve changed hidden settings');
+    f.settings.reading.showCachedMarkers = false;
+    f.doc.dispatchEvent(new Event('input'));
+    await Promise.resolve();
+    f.settings.tts.openai.speed = 1;
+    f.settings.reading.showCachedMarkers = true;
+    f.poll();
+    await f.run();
+    assert.equal(f.ranges().length, 1, 'poll detects settings even after disabled state');
+});
+
+test('ancestor visibility clears immediately and silent layout changes have a low frequency fallback', async t => {
+    const f = await fixture(t, { raw: 'Cached.' });
+    f.seed('Cached.');
+    f.mount();
+    await f.run();
+    f.doc.documentElement.hidden = true;
+    f.doc.mutate(f.doc.documentElement, { type: 'attributes', attributeName: 'hidden' });
+    assert.equal(f.ranges().length, 0);
+    await f.run();
+    f.doc.documentElement.hidden = false; // No mutation or resize event.
+    for (let i = 0; i < 4; i++) f.poll();
+    await f.run();
+    assert.equal(f.ranges().length, 1);
+    f.body.computed.visibility = 'hidden';
+    f.doc.mutate(f.body, { type: 'attributes', attributeName: 'class' });
+    assert.equal(f.ranges().length, 0);
+    await f.run();
+    assert.equal(f.ranges().length, 0);
+});
+
+test('quote tap markers require exact whole-unit chunks rather than sentence cache hits', async t => {
+    const f = await fixture(t, { raw: '“First sentence. Second sentence.”' });
+    f.settings.reading.tapToRead = true;
+    f.seed('First sentence.');
+    f.seed('Second sentence.');
+    f.mount();
+    await f.run();
+    assert.equal(f.ranges().length, 0);
+    assert.deepEqual(reads.filter(read => read.storeName === 'audio').map(read => read.key), [f.key('First sentence. Second sentence.')]);
+    f.seed('First sentence. Second sentence.');
+    cacheBus.emit('ready', { provider: 'openai' });
+    await f.run();
+    assert.deepEqual(f.ranges().map(range => [range.startOffset, range.endOffset]), [[1, 33]]);
+});
+
+test('cache batch validates silent pending settings edits without per-chunk signature scans', async t => {
+    const raw = Array.from({ length: 90 }, (_, i) => `Hello ${i}. `).join('');
+    const f = await fixture(t, { raw });
+    for (const part of splitForSpeech(raw.trim())) f.seed(part);
+    const stringify = t.mock.method(JSON, 'stringify');
+    f.mount();
+    await f.run();
+    const signatures = stringify.mock.calls.filter(call => Array.isArray(call.arguments[0]) && call.arguments[0][0] === f.settings.reading);
+    assert.ok(signatures.length <= 5, 'settings signatures are bounded per render, not per cache request');
+    assert.ok(f.ranges().length > 1);
+    await clearAudioCache();
+    for (const part of splitForSpeech(raw.trim())) f.seed(part);
+    const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+    readHook = name => { if (name === 'audio') { entered.resolve(); return gate.promise; } };
+    const running = f.run();
+    await entered.promise;
+    f.settings.tts.openai.speed = 1.8; // No setting event and no poll before completion.
+    gate.resolve();
+    await running;
+    assert.equal(f.ranges().length, 0, 'final exact settings check rejects obsolete async results');
+});
+
+test('status bubbles honor hidden without the removed synthesizing bar animation', async () => {
     const css = await readFile(new URL('../style.css', import.meta.url), 'utf8');
     assert.match(css, /\.stab-fab-status\[hidden\],[\s\S]*?display:\s*none\s*!important/);
     assert.match(css, /\.stab-fab-tap-status\[hidden\],[\s\S]*?display:\s*none\s*!important/);
-    assert.equal((css.match(/\.stab-fab-status\.stab-fab-synthesizing \{ animation: stab-pulse/g) ?? []).length, 1);
+    assert.equal((css.match(/\.stab-fab-status\.stab-fab-synthesizing \{ animation: stab-pulse/g) ?? []).length, 0);
     assert.match(css, /\.stab-cache-marker\s*\{/);
 });

@@ -1,10 +1,10 @@
 import { findChar, getCast, isUserName, resolveSpeaker, voiceForRole } from './cast.js';
-import { buildLines, describeError, ensureAnalysis, getRecord, isCurrent, snapshot } from './analysis/engine.js';
+import { buildLines, describeError, emptyFilterReason, ensureAnalysis, getRecord, isCurrent, snapshot } from './analysis/engine.js';
 import { audioFor, hasCachedAudio, splitForSpeech } from './audio-cache.js';
 import * as player from './player.js';
 import { getSettings } from './settings.js';
 import { describeTtsError } from './tts/index.js';
-import { ctx, emitter, isAbort, toast, uuid } from './util.js';
+import { ctx, emitter, hashText, isAbort, toast, uuid } from './util.js';
 
 export const readerBus = emitter();
 let active;
@@ -46,8 +46,8 @@ function matchesSpeaker(cast, item, speaker) {
 }
 
 /** Explains why a requested reply or line produced no audio, without changing speaker ownership. */
-export function describeNoClips({ lines = [], reading, speaker = '', cast, lineNumber = null } = {}) {
-    if (!lines.length) return '这条回复没有可读正文，可能整段被“正文过滤”剔除了。请打开“正文过滤”检查标签或标记。';
+export function describeNoClips({ lines = [], reading, speaker = '', cast, lineNumber = null, snap } = {}) {
+    if (!lines.length) return snap ? `正文过滤：${emptyFilterReason(snap, reading)}` : '这条回复没有可读正文。请打开“正文过滤”查看具体排除原因。';
     const target = lineNumber == null ? null : lines.find(item => item.n === lineNumber);
     if (lineNumber != null && !target) return '这句可能已被正文过滤，无法安全朗读。请长按这条回复旁的耳机打开台词纠正。';
     if (target && !shouldRead(target, reading)) {
@@ -118,25 +118,28 @@ function replayTap(detail, force = false) {
 }
 
 function tapKey(snap, options = {}) {
-    // Lazy cast initialization must not change the key on the very next tap.
-    const cast = getCast(snap.scope);
     const settings = getSettings();
-    const reading = settings.reading;
-    return JSON.stringify([
+    const cast = getCast(snap.scope);
+    const manualVoices = [...(cast.chars ?? []), ...(cast.hiddenChars ?? [])]
+        .filter(char => char.voice !== undefined && !char.auto)
+        .map(({ name, voice }) => [name, voice])
+        .sort(([a], [b]) => a.localeCompare(b));
+    return hashText(JSON.stringify([
         snap.identity,
         options.sentenceStart ?? options.line ?? null,
         options.sentenceEnd ?? null,
         options.sentence ?? '',
-        options.mode ?? reading.mode,
-        reading.translation,
-        reading.thoughts,
-        reading.dialogueSpeakers[snap.scope.key] ?? '',
+        options.mode ?? settings.reading.mode,
         settings.tts.active,
-        settings.tts[settings.tts.active],
-        settings.voices,
+        settings.tts.fish,
+        settings.tts.openai,
+        settings.voices.map(({ id, provider, voice }) => [id, provider, voice]),
         settings.defaultVoice,
-        cast,
-    ]);
+        cast.narrator ?? null,
+        cast.user ?? null,
+        cast.unknown ?? null,
+        manualVoices,
+    ]));
 }
 
 // Sentence-task status stays independent of its DOM location and of subsequent tap IDs.
@@ -238,7 +241,6 @@ function start(snap, options = {}, key = null) {
                 if (active === task) stopReading('cancelled');
                 return;
             }
-            publish(task, {});
         }, 1000);
     }
     task.promise = run(task, snap).catch(err => {
@@ -266,17 +268,21 @@ async function run(task, snap) {
     if (!current(task, snap)) return false;
     publish(task, { state: 'analyzing' });
     let record;
-    try {
-        record = await ensureAnalysis(snap.mesId, { priority: true });
-    } catch (err) {
-        if (!current(task, snap)) return false;
-        if (isAbort(err)) {
-            task.tapFinal = 'cancelled';
-            return false;
-        }
-        if (reading.mode === 'dialogue') throw new Error(describeError(err));
-        if (!task.options.tapId) toast('warning', `${describeError(err)} 本条按引号规则朗读。`);
+    if (task.options.tapId) {
         record = await getRecord(snap);
+    } else {
+        try {
+            record = await ensureAnalysis(snap.mesId, { priority: true });
+        } catch (err) {
+            if (!current(task, snap)) return false;
+            if (isAbort(err)) {
+                task.tapFinal = 'cancelled';
+                return false;
+            }
+            if (reading.mode === 'dialogue') throw new Error(describeError(err));
+            if (!task.options.tapId) toast('warning', `${describeError(err)} 本条按引号规则朗读。`);
+            record = await getRecord(snap);
+        }
     }
     if (!current(task, snap)) return false;
     const cast = getCast(snap.scope);
@@ -298,7 +304,7 @@ async function run(task, snap) {
             while (task.paused && current(task, snap) && ticket === task.jump) await new Promise(resolve => { task.wake = resolve; });
             if (!current(task, snap) || ticket !== task.jump) break;
             publish(task, { state: task.options.tapId ? 'checking-cache' : 'synthesizing', current: task.index + 1, total: task.clips.length, line: item.n });
-            const cached = task.options.tapId
+            const cached = task.options.tapId && task.options.forceSynthesis !== true
                 ? await hasCachedAudio(voice.provider, part, { voice: voice.voice })
                 : false;
             if (!current(task, snap) || ticket !== task.jump) break;
@@ -330,7 +336,7 @@ async function run(task, snap) {
         if (ticket === task.jump) task.index++;
     }
     if (!played) {
-        const message = describeNoClips({ lines, reading, speaker, cast, lineNumber: line ?? null });
+        const message = describeNoClips({ lines, reading, speaker, cast, lineNumber: line ?? null, snap });
         task.tapFinal = 'failed';
         publish(task, { state: 'failed', message });
         if (!task.options.tapId) toast('info', message);

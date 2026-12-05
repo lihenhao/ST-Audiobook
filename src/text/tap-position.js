@@ -5,6 +5,7 @@ const ENTITIES = /&(?:#x([a-f0-9]+)|#(\d+)|(amp|lt|gt|quot|apos|nbsp));/gi;
 const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 const graphemeSegmenter = globalThis.Intl?.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 const sentenceSegmenter = globalThis.Intl?.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'sentence' }) : null;
+const LATIN_WORD = /[A-Za-z0-9\u00c0-\u024f]/;
 
 function decodeEntity(match) {
     const n = match[1] ? parseInt(match[1], 16) : Number(match[2]);
@@ -133,6 +134,80 @@ function sentencesOf(text) {
     return [...text.matchAll(/[^。！？.!?]+[。！？.!?]*[”’」』]*|[。！？.!?]+/gu)].map(m => ({ segment: m[0], index: m.index }));
 }
 
+function quoteBounds(raw, opts, unit) {
+    const excluded = buildMask(raw, opts);
+    const local = project(raw.slice(unit.start, unit.end), excluded.slice(unit.start, unit.end));
+    const key = project(unit.shown).text;
+    const base = local.text.indexOf(key);
+    if (!key || base < 0 || local.text.indexOf(key, base + 1) >= 0) return null;
+    return {
+        start: unit.start,
+        end: unit.start + local.ends[base + key.length - 1],
+    };
+}
+
+function quoteRangeAt(raw, opts, offset) {
+    const excluded = buildMask(raw, opts);
+    const formatting = new Uint8Array(raw.length);
+    for (const match of raw.matchAll(FORMATTING)) formatting.fill(1, match.index, match.index + match[0].length);
+    const closers = new Map([
+        ['“', '”'], ['「', '」'], ['『', '』'], ['«', '»'],
+        ['"', '"'], ['＂', '＂'], ['‘', '’'],
+    ]);
+    const stack = [];
+    const ranges = [];
+    for (let i = 0; i < raw.length; i++) {
+        if (excluded[i]) {
+            if (!formatting[i]) stack.length = 0;
+            continue;
+        }
+        const ch = raw[i];
+        if (ch === '’' && LATIN_WORD.test(raw[i - 1] ?? '') && LATIN_WORD.test(raw[i + 1] ?? '')) continue;
+        const top = stack.at(-1);
+        if (top?.close === ch && (top.open !== ch || top.symmetric)) {
+            stack.pop();
+            ranges.push({ start: top.start, end: i + 1, open: top.open, innerStart: top.start + 1, innerEnd: i });
+            continue;
+        }
+        if (!closers.has(ch)) continue;
+        if (ch === '’' && LATIN_WORD.test(raw[i - 1] ?? '') && LATIN_WORD.test(raw[i + 1] ?? '')) continue;
+        if (ch === '‘' && LATIN_WORD.test(raw[i - 1] ?? '')) continue;
+        stack.push({ start: i, open: ch, close: closers.get(ch), symmetric: closers.get(ch) === ch });
+    }
+    return ranges
+        .filter(range => range.start <= offset && offset < range.end)
+        .sort((a, b) => a.start - b.start || b.end - a.end)[0] ?? null;
+}
+
+function quoteUnitAt(raw, opts, units, range) {
+    const unitIndex = units.findIndex(unit => unit.kind === 'quote' && unit.start === range.start);
+    if (unitIndex < 0) return null;
+    const unit = units[unitIndex];
+    const excluded = buildMask(raw, opts);
+    const text = project(raw.slice(range.innerStart, range.innerEnd), excluded.slice(range.innerStart, range.innerEnd), true).text.trim();
+    if (!text) return null;
+    return { unitIndex, unit: { ...unit, end: range.end, text }, text };
+}
+
+function quoteHitAt(raw, opts, units, range, offset) {
+    const found = quoteUnitAt(raw, opts, units, range);
+    if (!found) return failed('boundary');
+    const excluded = buildMask(raw, opts);
+    const projected = project(raw.slice(range.innerStart, range.innerEnd), excluded.slice(range.innerStart, range.innerEnd), true);
+    const at = projected.offsets.findIndex((start, i) => start <= offset - range.innerStart && offset - range.innerStart < projected.ends[i]);
+    const safeAt = at >= 0 ? at : offset < range.innerStart ? 0 : projected.offsets.length - 1;
+    if (safeAt < 0) return failed('filtered');
+    const position = canonical(projected.text.slice(0, safeAt)).length;
+    const sentences = sentencesOf(found.text);
+    let sentenceIndex = sentences.findIndex(item => {
+        const leading = item.segment.length - item.segment.trimStart().length;
+        const start = canonical(found.text.slice(0, item.index)).length + canonical(item.segment.slice(0, leading)).length;
+        return position >= start && position < start + canonical(item.segment.trim()).length;
+    });
+    if (sentenceIndex < 0) sentenceIndex = 0;
+    return hitResult(found.unit, found.unitIndex, found.text, sentenceIndex, range.start, range.end, range.start, range.end);
+}
+
 function failed(reason) { return { hit: null, reason }; }
 
 function hitResult(unit, unitIndex, sentence, sentenceIndex, sentenceStart, sentenceEnd, unitStart, unitEnd) {
@@ -159,6 +234,8 @@ export function locateReadingResult(raw, opts, units, target) {
     if (found.offset === undefined) return failed(found.reason ?? 'not-found');
     const offset = found.offset;
     if (excluded[offset]) return failed('filtered');
+    const quote = quoteRangeAt(raw, opts, offset);
+    if (quote) return quoteHitAt(raw, opts, units, quote, offset);
     const unitIndex = units.findIndex(u => u.start <= offset && offset < u.end);
     if (unitIndex < 0) return failed('filtered');
     const unit = units[unitIndex];
@@ -186,6 +263,11 @@ export function locateReadingResult(raw, opts, units, target) {
         if (!sentence || start + base >= local.offsets.length || end + base > local.offsets.length) return failed('not-found');
         const sentenceStart = unitStart + local.offsets[base + start];
         const sentenceEnd = unitStart + local.ends[base + end - 1];
+        if (unit.kind === 'quote' && !inTranslation) {
+            const bounds = quoteBounds(raw, opts, unit);
+            if (!bounds) return failed('not-found');
+            return hitResult(unit, unitIndex, text, sentenceIndex, bounds.start, bounds.end, unitStart, unitEnd);
+        }
         return hitResult(unit, unitIndex, sentence, sentenceIndex, sentenceStart, sentenceEnd, unitStart, unitEnd);
     }
     return failed('not-found');
